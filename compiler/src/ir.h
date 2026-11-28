@@ -79,6 +79,9 @@ J irToJson(const IRProgram& p);
 
 J cfgToJson(const IRProgram& p);                       // basic blocks, edges, liveness
 J optimize(IRProgram& p);                               // runs passes, returns pass log
+J generateRiscv(const IRProgram& p, int K, std::string& asmText, bool graphColouring = true);   // RISC-V assembly + allocation
+struct SimLimits { long long steps = 2000000; long long timeMs = 5000; long long stackKB = 1024; };
+J simulateRiscv(const std::string& asmText, const SimLimits& lim);    // assembler + RV32IMF simulator
 
 struct RunResult { std::string out; int exitCode = 0; long long steps = 0; std::string error; double ms = 0; };
 RunResult runProgram(const IRProgram& p, long long stepLimit, long long timeMs = 5000);

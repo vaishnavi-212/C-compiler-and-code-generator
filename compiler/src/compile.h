@@ -5,11 +5,14 @@
 
 struct Options {
     std::string mode = "rd";        // "rd" = hand-written (recursive descent), "yacc" = Lex/Yacc (LALR)
+    int K = 6;                      // allocatable registers per class
+    bool graphColouring = true;     // register allocator: graph colouring or linear scan
     bool optimise = true;
-    bool run = true;                // run the three-address code in the IR interpreter
+    bool run = true;                // assemble + simulate
     bool trace = true;              // record parse traces / trees (off for benchmarks)
     long long steps = 2000000;      // instruction limit
     long long timeMs = 5000;        // time limit of the simulated run
+    long long stackKB = 1024;       // memory (stack) limit of the simulated run
     bool derivation = false;        // also produce leftmost / rightmost derivations as text (CLI --derive)
 };
 
