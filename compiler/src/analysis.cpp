@@ -296,3 +296,10 @@ J optimize(IRProgram& p) {
     o.set("passes", log).set("before", before).set("after", after).set("rounds", rounds).set("functions", perFn);
     return o;
 }
+
+// exported for codegen: per-instruction liveness
+std::vector<std::set<std::string>> instrLiveness(const std::vector<Instr>& code) {
+    auto B = buildCFG(code);
+    auto L = liveness(code, B);
+    return L.after;
+}
