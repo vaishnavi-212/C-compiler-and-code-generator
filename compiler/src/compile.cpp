@@ -5,7 +5,8 @@
 //        hand-written : DFA lexer -> recursive-descent parser (LL grammar)
 //        Lex / Yacc   : Flex scanner -> Bison LALR(1) parser (LR grammar)
 //  --> same AST --> semantic analysis (scoped hash tables) --> three-address code
-//  --> CFG + liveness --> optimiser --> IR interpreter (the compiler stops at the IR)
+//  --> CFG + liveness --> optimiser --> register allocation --> RISC-V code
+//  --> assembler + RV32IMF simulator (with instruction, time and memory limits)
 // A phase only runs if the phases before it reported no errors.
 // ============================================================================
 #include "compile.h"
@@ -549,7 +550,7 @@ J compileSource(const std::string& original, const Options& opt) {
         if (semErr) stopped = "semantic";
     }
 
-    // =============================== INTERMEDIATE CODE ===============================
+    // =============================== MIDDLE + BACK END ===============================
     if (stopped.empty()) {
         auto t = Clock::now();
         ir = generateIR(g_root);
@@ -567,23 +568,45 @@ J compileSource(const std::string& original, const Options& opt) {
         out.set("cfgOpt", cfgToJson(ir));
         out.set("irOpt", irToJson(ir));
 
+        t = Clock::now();
+        std::string asmText;
+        J cg = generateRiscv(ir, opt.K, asmText, opt.graphColouring);
+        timing.set("codegen", msSince(t));
+        if (!cg.get("error").sv().empty()) g_diags.push_back({"codegen", "error", 0, 0, cg.get("error").sv()});
+
         size_t n0 = 0, n1 = 0;
         for (auto& f : irBefore.funcs) n0 += f.code.size();
         for (auto& f : ir.funcs) n1 += f.code.size();
-        kpi.set("irBefore", n0).set("irAfter", n1).set("irReduction", n0 ? 100.0 * (double)(n0 - n1) / (double)n0 : 0.0);
+        kpi.set("irBefore", n0).set("irAfter", n1).set("irReduction", n0 ? 100.0 * (double)(n0 - n1) / (double)n0 : 0.0)
+           .set("spills", (int)cg.get("spills").num());
 
         if (opt.run) {
-            // run the three-address code before and after optimisation: the optimiser must not change behaviour
             t = Clock::now();
+            SimLimits lim; lim.steps = opt.steps; lim.timeMs = opt.timeMs; lim.stackKB = opt.stackKB;
+            J sim = simulateRiscv(asmText, lim);
+            timing.set("run", msSince(t));
+            int machine = (int)sim.get("program").size();
+            cg.set("instructions", machine);
+            out.set("riscv", sim);
+            // reference runs of the three-address code (before and after optimisation)
+            auto tv = Clock::now();
             RunResult r0 = runProgram(irBefore, opt.steps, opt.timeMs);
             RunResult r1 = runProgram(ir, opt.steps, opt.timeMs);
-            timing.set("run", msSince(t));
-            if (!r1.error.empty()) g_diags.push_back({"runtime", "error", 0, 0, r1.error});
-            out.set("run", J::obj().set("output", r1.out).set("exit", r1.exitCode).set("error", r1.error)
-                               .set("steps", r1.steps).set("stepsUnoptimised", r0.steps).set("limit", opt.steps)
-                               .set("optimiserPreserved", r0.error == r1.error && r0.out == r1.out && r0.exitCode == r1.exitCode));
-            kpi.set("vmSteps", r1.steps).set("vmStepsUnoptimised", r0.steps);
+            timing.set("verify", msSince(tv));
+            std::string simErr = sim.get("error").sv(), simOut = sim.get("output").sv();
+            int simExit = (int)sim.get("exit").num();
+            if (!simErr.empty()) g_diags.push_back({"runtime", "error", 0, 0, simErr});
+            out.set("run", J::obj().set("output", simOut).set("exit", simExit).set("error", simErr).set("limitHit", sim.get("limitHit"))
+                               .set("steps", sim.get("steps")).set("cycles", sim.get("cycles")).set("cpi", sim.get("cpi"))
+                               .set("ms", sim.get("ms")).set("limit", opt.steps).set("limits", sim.get("limits")).set("memory", sim.get("memory"))
+                               .set("irSteps", r1.steps).set("irStepsUnoptimised", r0.steps).set("irOutput", r1.out).set("irError", r1.error)
+                               .set("outputMatches", simErr.empty() && r1.error.empty() && simOut == r1.out && simExit == r1.exitCode)
+                               .set("optimiserPreserved", r0.error.empty() && r1.error.empty() && r0.out == r1.out && r0.exitCode == r1.exitCode));
+            kpi.set("asmInstructions", machine).set("vmSteps", r1.steps).set("vmStepsUnoptimised", r0.steps)
+               .set("rvRetired", sim.get("steps")).set("rvCycles", sim.get("cycles")).set("cpi", sim.get("cpi"))
+               .set("stalls", sim.get("stalls")).set("flushes", sim.get("flushes"));
         }
+        out.set("asm", cg);
     }
 
     timing.set("total", msSince(T0));
@@ -592,5 +615,6 @@ J compileSource(const std::string& original, const Options& opt) {
     out.set("stoppedAt", stopped);
     out.set("timing", timing);
     out.set("kpi", kpi);
+    out.set("K", opt.K);
     return out;
 }

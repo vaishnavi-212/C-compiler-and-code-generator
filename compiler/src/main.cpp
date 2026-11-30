@@ -5,10 +5,11 @@
 //   front end   --mode rd        hand-written lexer + recursive-descent parser (default)
 //               --mode yacc      Lex/Flex scanner + Yacc/Bison LALR(1) parser
 //   phases      --lexer --parser --derive --semantic --symbols --ir --cfg --opt
-//               --run --all     (text output)
+//               --regalloc --codegen --machine --run --all     (text output)
 //               --json           everything as JSON (used by the web front end)
 //               --grammar        print the BNF grammar of the chosen front end
-//   options     -O0 (skip the optimiser)   --steps n  --time ms  (limits of the IR run)
+//   back end    -K n  registers   --alloc gc|ls   -O0
+//   limits      --steps n  --time ms  --stack KB
 //   batch       --batch <files or folders> --jobs 1,2,4      (thread pool)
 //   KPIs        --kpi <examples folder>                       (benchmark report)
 //   no file     interactive menu
@@ -147,12 +148,17 @@ static void printIR(const J& ir, const std::string& heading) {
 
 static void printRun(const J& out) {
     J r = out.get("run");
-    title("RUN THE THREE-ADDRESS CODE");
+    title("RISC-V SIMULATOR");
     printf("%s", r.get("output").sv().c_str());
     if (!r.get("error").sv().empty()) printf("\n[RUNTIME ERROR] %s\n", r.get("error").sv().c_str());
     else printf("\nexit code: %d\n", (int)r.get("exit").num());
-    printf("IR instructions executed: %lld (%lld before optimisation)\n", (long long)r.get("steps").num(), (long long)r.get("stepsUnoptimised").num());
-    printf("optimiser kept the behaviour: %s\n", r.get("optimiserPreserved").boolean() ? "yes (same output and exit code)" : "NO - DIFFERENT");
+    J m = r.get("memory"), l = r.get("limits");
+    printf("instructions retired: %lld   cycles: %lld   CPI: %.2f\n", (long long)r.get("steps").num(), (long long)r.get("cycles").num(), r.get("cpi").num());
+    printf("memory: code %lld B, data %lld B, peak stack %lld B (limit %lld KB)\n", (long long)m.get("codeBytes").num(),
+           (long long)m.get("dataBytes").num(), (long long)m.get("stackPeakBytes").num(), (long long)m.get("stackLimitKB").num());
+    printf("limits: %lld instructions, %lld ms, %lld KB stack%s\n", (long long)l.get("instructions").num(), (long long)l.get("timeMs").num(),
+           (long long)l.get("stackKB").num(), r.get("limitHit").sv().empty() ? "" : ("   -> stopped by the " + r.get("limitHit").sv() + " limit").c_str());
+    printf("check against the three-address code: %s\n", r.get("outputMatches").boolean() ? "same output and exit code" : "DIFFERENT");
 }
 
 static void printPhases(const J& out, const std::vector<std::string>& show) {
@@ -196,6 +202,28 @@ static void printPhases(const J& out, const std::vector<std::string>& show) {
         for (auto& p : out.get("opt").get("passes").items())
             printf("[round %d] %-24s %-10s %d change(s)\n", (int)p.get("round").num(), p.get("pass").sv().c_str(), p.get("function").sv().c_str(), (int)p.get("changes").num());
         printIR(out.get("irOpt"), "OPTIMISED THREE-ADDRESS CODE");
+    }
+    if (want("regalloc") && !out.get("asm").isNull()) {
+        title("REGISTER ALLOCATION  - " + out.get("asm").get("allocator").sv() + ", K = " + std::to_string((int)out.get("K").num()));
+        for (auto& f : out.get("asm").get("functions").items()) {
+            printf("function %s:\n", f.get("name").sv().c_str());
+            J g = f.get("graph");
+            if (!g.get("edges").isNull()) {
+                std::string order;
+                for (auto& o : g.get("order").items()) order += " " + o.sv();
+                printf("  interference edges: %d   simplify order:%s\n", (int)g.get("edges").size(), order.c_str());
+            }
+            for (auto& a : f.get("alloc").items())
+                printf("  %-8s -> %-10s %s\n", a.get("name").sv().c_str(), a.get("where").sv().c_str(), a.get("spilled").boolean() ? "(spilled)" : "");
+            printf("  registers used: %d   spills: %d   moves eliminated: %d\n", (int)f.get("registersUsed").num(), (int)f.get("spills").num(), (int)f.get("movesEliminated").num());
+        }
+    }
+    if (want("codegen") && !out.get("asm").isNull()) { title("RISC-V ASSEMBLY (RV32IMF)"); printf("%s", out.get("asm").get("text").sv().c_str()); }
+    if (want("machine") && !out.get("riscv").isNull()) {
+        title("MACHINE CODE");
+        printf("%-12s %-10s %-4s %s\n", "Address", "Word", "Fmt", "Instruction");
+        for (auto& m : out.get("riscv").get("program").items())
+            printf("0x%08llx  %s   %s    %s\n", (unsigned long long)m.get("a").num(), m.get("h").sv().c_str(), m.get("f").sv().c_str(), m.get("t").sv().c_str());
     }
     if (want("run") && !out.get("run").isNull()) printRun(out);
     title("DIAGNOSTICS");
@@ -329,7 +357,7 @@ static J kpiReport(const std::string& dir, Options base) {
         (name[0] == '0' ? valid : broken).push_back(f);
     }
     {
-        long long before = 0, after = 0; int same = 0, total = 0;
+        long long before = 0, after = 0; int same = 0, total = 0, rvSame = 0;
         for (auto& f : valid) {
             std::string src; readFile(f, src);
             J r = compileSource(src, base);
@@ -338,27 +366,32 @@ static J kpiReport(const std::string& dir, Options base) {
             before += (long long)r.get("kpi").get("irBefore").num();
             after += (long long)r.get("kpi").get("irAfter").num();
             if (r.get("run").get("optimiserPreserved").boolean()) same++;
+            if (r.get("run").get("outputMatches").boolean()) rvSame++;
         }
         double red = before ? 100.0 * (double)(before - after) / (double)before : 0;
         snprintf(buf, sizeof buf, "%d/%d identical; IR %lld -> %lld (%.1f%% fewer)", same, total, before, after, red);
         row("NFR-03", "Optimisation preserves behaviour and gives a gain", "100% identical, >= 20% fewer IR instructions", buf, same == total && red >= 20);
+        snprintf(buf, sizeof buf, "%d/%d programs: RISC-V output = TAC output", rvSame, total);
+        row("FR-09", "RISC-V code behaves like the program", "100% identical", buf, rvSame == total);
     }
     // ---- NFR-04: controlled execution stops runaway programs ----
     {
-        struct Case { const char* name; const char* src; long long steps, timeMs; const char* expect; };
+        struct Case { const char* name; const char* src; long long steps, timeMs, stackKB; const char* expect; };
         Case cases[] = {
-            {"infinite loop (time limit)", "int main() { int i = 0; while (1) { i = i + 1; } return i; }", 1000000000000LL, 300, "time limit"},
-            {"infinite loop (step limit)", "int main() { int i = 0; while (1) { i = i + 1; } return i; }", 200000, 5000, "step limit"},
-            {"runaway recursion (depth limit)", "int r(int n) { return r(n + 1) + 1; } int main() { return r(0); }", 100000000, 5000, "call depth limit"},
+            {"infinite loop (time limit)", "int main() { int i = 0; while (1) { i = i + 1; } return i; }", 1000000000000LL, 300, 1024, "time"},
+            {"infinite loop (instruction limit)", "int main() { int i = 0; while (1) { i = i + 1; } return i; }", 200000, 5000, 1024, "instructions"},
+            {"runaway recursion (memory limit)", "int r(int n) { return r(n + 1) + 1; } int main() { return r(0); }", 100000000, 5000, 64, "memory"},
         };
         int stopped = 0;
         std::string detail;
         for (auto& c : cases) {
-            Options o = base; o.steps = c.steps; o.timeMs = c.timeMs;
+            Options o = base; o.steps = c.steps; o.timeMs = c.timeMs; o.stackKB = c.stackKB;
             J r = compileSource(c.src, o);
-            bool ok = r.get("run").get("error").sv().find(c.expect) != std::string::npos;
+            double ms = r.get("run").get("ms").num();
+            bool ok = r.get("run").get("limitHit").sv() == c.expect;
             if (ok) stopped++;
-            detail += (detail.empty() ? "" : "; ") + std::string(c.name) + (ok ? ": stopped" : ": NOT stopped");
+            snprintf(buf, sizeof buf, "%s%s: stopped by %s limit in %.0f ms", detail.empty() ? "" : "; ", c.name, r.get("run").get("limitHit").sv().c_str(), ms);
+            detail += buf;
         }
         row("NFR-04", "Runaway programs are stopped safely", "100% stopped, by the right limit", detail, stopped == 3);
     }
@@ -420,7 +453,7 @@ static void menu(Options opt) {
     while (true) {
         printf("\n==== C COMPILER (%s front end) ====\n", opt.mode == "yacc" ? "Lex/Yacc" : "hand-written");
         printf(" 1 Write C code   2 Load a file   3 Show code\n 4 Lexer   5 Parser (+ derivation)   6 Semantic   7 Symbol table\n"
-               " 8 IR + optimiser   9 Run the IR   10 All phases   11 Switch front end   0 Exit\nChoice: ");
+               " 8 IR + optimiser   9 RISC-V + run   10 All phases   11 Switch front end   0 Exit\nChoice: ");
         std::string line;
         if (!std::getline(std::cin, line)) return;
         int c = atoi(line.c_str());
@@ -444,7 +477,7 @@ static void menu(Options opt) {
         Options o = opt; o.derivation = true;
         J out = compileSource(code, o);
         static const std::vector<std::vector<std::string>> views = {
-            {"lexer"}, {"parser", "derive"}, {"semantic"}, {"symbols"}, {"ir", "cfg", "opt"}, {"run"}, {"all"}};
+            {"lexer"}, {"parser", "derive"}, {"semantic"}, {"symbols"}, {"ir", "opt"}, {"regalloc", "codegen", "run"}, {"all"}};
         printPhases(out, views[c - 4]);
     }
 }
@@ -459,9 +492,12 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { if (i + 1 >= argc) { fprintf(stderr, "Missing value after '%s'\n", a.c_str()); exit(2); } return argv[++i]; };
         if (a == "--mode") { opt.mode = next(); if (opt.mode != "rd" && opt.mode != "yacc") { fprintf(stderr, "--mode must be rd or yacc\n"); return 2; } }
+        else if (a == "-K") opt.K = std::max(2, std::min(11, atoi(next().c_str())));
+        else if (a == "--alloc") opt.graphColouring = next() != "ls";
         else if (a == "-O0") opt.optimise = false;
         else if (a == "--steps") opt.steps = atoll(next().c_str());
         else if (a == "--time") opt.timeMs = atoll(next().c_str());
+        else if (a == "--stack") opt.stackKB = atoll(next().c_str());
         else if (a == "--json") json = true;
         else if (a == "--grammar") grammar = true;
         else if (a == "--batch") batch = true;
@@ -469,10 +505,10 @@ int main(int argc, char** argv) {
         else if (a == "--kpi") kpiDir = next();
         else if (a == "--derive") { show.push_back("derive"); opt.derivation = true; }
         else if (a.rfind("--", 0) == 0) {
-            static const std::vector<std::string> phases = {"lexer", "parser", "semantic", "symbols", "ir", "cfg", "opt", "run", "all"};
+            static const std::vector<std::string> phases = {"lexer", "parser", "semantic", "symbols", "ir", "cfg", "opt", "regalloc", "codegen", "machine", "run", "all"};
             std::string p = a.substr(2);
             if (std::find(phases.begin(), phases.end(), p) == phases.end()) {
-                fprintf(stderr, "Unknown option '%s'. Use --lexer, --parser, --derive, --semantic, --symbols, --ir, --cfg, --opt, --run or --all.\n", a.c_str());
+                fprintf(stderr, "Unknown option '%s'. Use --lexer, --parser, --derive, --semantic, --symbols, --ir, --cfg, --opt, --regalloc, --codegen, --machine, --run or --all.\n", a.c_str());
                 return 2;
             }
             show.push_back(p);
