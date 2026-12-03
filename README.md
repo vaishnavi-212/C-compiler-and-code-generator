@@ -1,68 +1,106 @@
-# Mini Compiler (up to the IR)
+# Compiler Studio
 
-A compiler for a subset of C that stops at **three-address code (IR)**, with a very basic web page.
-It is the Compiler Studio project without the RISC-V back end and without the big GUI.
+A compiler for a subset of C with **two interchangeable front ends** and a RISC-V back end, plus a web front end that shows what every phase produces.
 
 ```
-              ┌─ Hand-written: DFA scanner ─► recursive-descent parser (LL) ─┐
-source.c ────►│                                                              ├─► AST ─► Semantic analysis
-              └─ Lex / Yacc:  Flex scanner ─► Bison LALR(1) parser          ─┘
-   ─► Three-address code ─► CFG + liveness ─► Optimiser ─► run the IR (interpreter)
+                ┌─ Hand-written: DFA scanner ─► recursive-descent parser (LL, 91 rules) ─┐
+source.c ──────►│                                                                         ├─► AST ─► Semantic analysis
+                └─ Lex / Yacc:  Flex scanner  ─► Bison LALR(1) parser   (83 rules)     ─┘
+   ─► Three-address code ─► CFG + liveness ─► Optimiser ─► RISC-V (RV32IMF, graph colouring) ─► Assembler + simulator
 ```
 
-## Run it
+Both front ends build **the same AST**, so everything after the parser is shared. In the studio you switch with the **Hand-written | Lex / Yacc** buttons above the editor; on the command line with `--mode rd` or `--mode yacc`.
 
-**Windows:** double-click `run.bat` (needs Python 3). `compiler\minic.exe` is already built.
-To rebuild after changing the source: `build.bat` (MinGW g++).
-
-**Linux / macOS:** `./build.sh` then `./run.sh` (needs g++, make, python3).
-
-The browser opens at http://localhost:8000. Pick an example (or type code), choose the front end, press **Compile**
-(or Ctrl+Enter) and open the tabs: Tokens, Syntax tree, Derivation, Symbol table, IR, Flow graph, Optimised IR, Run.
-
-## Command line
-
-```sh
-cd compiler
-./minic                                   # interactive menu
-./minic --all ../examples/03_optimise_me.c
-./minic --lexer --parser file.c           # only the phases you ask for
-./minic --semantic | --symbols | --ir | --cfg | --opt | --run  file.c
-./minic --derive ../examples/00_grammar_demo.c            # leftmost derivation
-./minic --mode yacc --derive ../examples/00_grammar_demo.c  # rightmost derivation
-./minic --grammar                         # BNF of the hand-written parser
-./minic --mode yacc file.c                # Lex/Yacc front end instead
-./minic -O0 file.c                        # skip the optimiser
-./minic --steps 1000000 --time 2000 file.c  # limits for the IR run
-./minic --batch ../examples --jobs 1,2,4  # compile a folder on 1, 2, 4 threads
-./minic --kpi ../examples                 # checks: scaling, optimiser safety, limits, diagnostics, both front ends agree
-```
-Diagnostics look like `[PHASE SEVERITY] Line N: message`.
-
-## Files
+## What is in the folder
 
 | Path | What it is |
 |---|---|
-| `compiler/src/hand_lexer.cpp` | Hand-coded DFA scanner, tokens stored in `DynamicArray<Token>` |
-| `compiler/src/hand_parser.cpp` | Recursive-descent parser, one function per grammar rule |
-| `compiler/src/lexer.l`, `parser.y` | Flex and Bison versions of the same front end |
-| `compiler/src/dynamic_array.h`, `keywords.h` | Dynamic array (capacity doubling) and the reserved-word hash table |
-| `compiler/src/semantic.cpp`, `symtab.h` | Scoped symbol table and type checking (implicit int→float casts) |
-| `compiler/src/irgen.cpp` | Three-address code (quadruples) from the AST |
-| `compiler/src/analysis.cpp` | Basic blocks, CFG, liveness, optimiser (constant folding/propagation, algebraic simplification, branch simplification, dead-code elimination) |
-| `compiler/src/vm.cpp` | Interpreter that runs the IR, with step, time and recursion limits; used to prove the optimiser keeps behaviour |
-| `compiler/src/compile.cpp`, `main.cpp` | Pipeline and command-line driver |
-| `compiler/src/threads*.{h,cpp}` | Thread pool for `--batch` |
-| `server.py`, `web/index.html` | The simple web page |
+| `compiler/src/hand_lexer.cpp` | Hand-coded DFA scanner. Each `readX()` function is a group of DFA states; `peek()` / `advance()` with a `'\0'` sentinel; maximal munch (`<=` before `<`). Tokens go into `DynamicArray<Token>`. |
+| `compiler/src/hand_parser.cpp` | Recursive-descent parser, **one C++ function per grammar rule**. Every function is marked `//@rule N` with the production it implements, so the studio shows the BNF rule next to its code. Left recursion removed (`E → T E'`), panic-mode recovery at `;` and `}`. |
+| `compiler/src/lexer.l` | Flex specification. Words are matched by a single `{ID}` rule and then looked up in the reserved-word hash table. |
+| `compiler/src/parser.y` | Bison grammar, layered expression rules (`expr → or_expr → … → term → factor`), dangling else handled by `%nonassoc LOWER_THAN_ELSE`. 0 conflicts. |
+| `compiler/src/dynamic_array.h` | `DynamicArray<T>`: starts with capacity 10, doubles when full (amortised O(1) `pushBack`); counts copies and records every resize. |
+| `compiler/src/keywords.h` | Reserved-word hash table: djb2 hash, 31 buckets, chaining. Used by both scanners. |
+| `compiler/src/grammar.cpp` | The concrete parse tree and the grammar rules as JSON for the studio (which computes FIRST / FOLLOW sets and the LL(1) check from them). The production list itself is `rdGrammar()` at the end of `hand_parser.cpp`. |
+| `compiler/src/semantic.cpp`, `symtab.h` | Scoped symbol table (stack of djb2 hash tables) and type checking with implicit `int → float` casts. |
+| `compiler/src/irgen.cpp` | Three-address code (quadruples) from a post-order walk of the AST. |
+| `compiler/src/analysis.cpp` | Basic blocks, CFG, iterative liveness, optimiser (constant folding and propagation, algebraic simplification, branch simplification, dead-code elimination). |
+| `compiler/src/codegen.cpp` | RISC-V code generation (ilp32f calling convention). Register allocation by **Chaitin-Briggs graph colouring** (build, simplify, optimistic spill, select; spill cost 10^loop depth); linear scan kept as an alternative. |
+| `compiler/src/riscv.cpp` | Two-pass assembler (32-bit R/I/S/B/U/J encodings) and an RV32IMF simulator with a 5-stage pipeline model, plus instruction, time and stack limits. |
+| `compiler/src/vm.cpp` | Interpreter for the three-address code; the RISC-V output is checked against it. |
+| `compiler/src/threads.h`, `threads_win32.cpp` | Thread pool primitives: `std::thread` / `std::mutex` where the compiler has them, and a small Windows-API version for old MinGW compilers that do not. |
+| `compiler/src/compile.cpp` | Runs the phases for one source file. Compile state is `thread_local`, so several files can compile at once; the Flex/Bison code is shared and runs inside a mutex. |
+| `compiler/src/main.cpp` | Command-line driver: per-phase output, interactive menu, batch mode with a thread pool, KPI report. |
+| `compiler/build/` | Files generated by Bison and Flex, kept so the project builds without them. |
+| `server.py` | Web server (Python standard library only). Each compilation runs in a separate process with a time limit. |
+| `web/` | The studio: `index.html`, `app.css`, `app.js`. |
+| `examples/` | Example programs, including lexical, syntax, semantic and runtime errors. `00_grammar_demo.c` is the fragment `a = b * c + d`. |
+
+## Build and run
+
+### Windows
+
+1. Extract the whole zip. `compiler\minic.exe` is already built for 64-bit Windows 10/11.
+2. Double-click `run.bat` (needs only Python 3). The browser opens at http://localhost:8000.
+
+You do not need to build anything to use the studio. To rebuild after changing the compiler, install MinGW g++ and run `build.bat`; it works with old MinGW too (GCC 6.3 and later), and if the build fails the included `minic.exe` is left untouched. To also regenerate the scanner and parser from `lexer.l` and `parser.y`, put `win_flex.exe` and `win_bison.exe` (WinFlexBison) on the PATH.
+
+### Linux / macOS
+
+```sh
+sudo apt install g++ make flex bison python3     # on macOS: brew install flex bison
+./build.sh
+./run.sh                                          # opens http://localhost:8000
+```
+
+### Command line
+
+```sh
+cd compiler
+./minic                                        # interactive menu
+./minic --derive ../examples/00_grammar_demo.c   # leftmost derivation of a = b * c + d
+./minic --mode yacc --derive ../examples/00_grammar_demo.c   # rightmost derivation (LR)
+./minic --grammar                              # the BNF grammar of the hand-written parser
+./minic --mode yacc --grammar                  # where the Yacc grammar and Bison's state report are
+./minic --lexer --parser file.c                # only the phases you ask for
+./minic --all file.c                           # every phase
+./minic -K 3 --regalloc ../examples/05_register_pressure.c   # fewer registers, more spills
+./minic --alloc ls file.c                      # linear scan instead of graph colouring
+./minic -O0 file.c                             # skip the optimiser
+./minic --steps 1000000 --time 2000 --stack 512 file.c       # run limits
+./minic --batch ../examples --jobs 1,2,4       # compile a folder with 1, 2, 4 worker threads
+./minic --kpi ../examples                      # KPI report
+```
+
+Diagnostics use one format in both modes: `[PHASE SEVERITY] Line N: message`.
+
+## Showing the grammar for `a = b * c + d`
+
+1. Choose **Grammar demo** in the example list (or type any statement; a fragment without `main()` is wrapped automatically, and undeclared names become `int` globals printed at the end).
+2. Open **Parser**:
+   * **Derivation** – every step of the derivation, with the rule number used at each step. Hand-written mode gives the leftmost derivation (top-down); Lex / Yacc mode gives the rightmost derivation in reverse (bottom-up reductions).
+   * **Parse tree** – the concrete tree: every grammar symbol is a node, labelled with its rule number.
+   * **Grammar and code** – the BNF list with the rules this input used highlighted; click a rule to see the C++ function (hand-written) or the Yacc action (Lex / Yacc) that implements it.
+   * **Call trace** (hand-written) / **LR trace** (Lex / Yacc) – the parser working step by step.
+3. Switch between **Hand-written** and **Lex / Yacc** and compare: same AST, different derivation order.
 
 ## The language
 
-`int`, `float`, `char`, `void`; globals and locals; functions with parameters and recursion; `if`/`else`, `while`, `for`,
-`break`, `continue`, `return`; arithmetic, relational and logical operators (short-circuit `&&`, `||`); `++`/`--`;
-string literals and `printf` with `%d %f %c %s`. `#include` lines are skipped. A fragment such as `a = b * c + d`
-is wrapped in `main()` automatically.
+Types `int`, `float`, `char`, `void`; global and local variables; functions with parameters and recursion; `if`/`else`, `while`, `for`, `break`, `continue`, `return`; arithmetic, relational and logical operators with short-circuit `&&` and `||`; `++`/`--`; string literals and `printf` with `%d %f %c %s`. `#include` lines are recognised and skipped.
 
-## Removed from Compiler Studio
+## Using the studio
 
-RISC-V code generation, register allocation, assembler and simulator (`codegen.cpp`, `riscv.cpp`), and the large
-animated web studio. Everything before that point is unchanged.
+* With **Live** on, the code recompiles while you type; `Ctrl + Enter` compiles at any time.
+* The rail at the top shows every phase with its main number. A phase turns red when it finds errors, and the phases after it are greyed out.
+* **Lexer → Storage and hashing** shows the dynamic array growing (10 → 20 → 40) and the 31-bucket keyword table.
+* **RISC-V** shows the interference graph and each step of graph colouring; move the K slider to change the number of registers and watch values spill.
+* **Simulator** steps through the machine code with the register file and the 5-stage pipeline, and shows the limits of the run.
+* **Report** groups the measures by engine (Compiler Design, DAA, OSPP, Trace & Diagnostics) and runs the batch and KPI benchmarks.
+
+## The RISC-V target
+
+* **ISA:** RV32I, the M extension (`mul`, `div`, `rem`) and the F extension (single-precision float).
+* **Memory map:** code at `0x00400000`, data at `0x10010000`, stack growing down from `0x7ffffff0` (as in RARS and Venus).
+* **printf** is a runtime routine supplied by the simulator, like the environment calls in RARS.
+* **Checks:** division by zero, invalid memory access, stack overflow, instruction and time limits stop the run with a message.
+* **Verification:** every run is compared with the three-address code interpreter. For the examples, the output also matches the same programs compiled with gcc.
