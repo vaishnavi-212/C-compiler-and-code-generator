@@ -3,6 +3,7 @@
 // batch mode can compile several files at the same time on worker threads.
 #pragma once
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 #include "ast.h"
@@ -29,6 +30,8 @@ extern thread_local std::vector<Diag> g_diags;
 extern thread_local Node* g_root;
 extern thread_local std::string g_parseTrace;           // raw Bison debug trace (shift / reduce / states)
 extern thread_local LexStats g_lexStats;
+extern thread_local std::set<std::string> g_typedefNames;  // typedef names: the lexer returns TYPE_NAME for them (the "lexer hack")
+std::string intLiteralValue(const std::string& lexeme, std::string& err);   // "0x1F" -> "31"
 
 // Lex / Yacc generated code (global state: protected by a mutex in main.cpp)
 int yylex();
@@ -38,3 +41,12 @@ extern int yylineno;
 extern int yycolumn;
 extern int yydebug;
 void yyrestart(FILE*);
+
+// Declaration specifiers (shared by both parsers so they build the same Type node):
+// specAdd collects one specifier (a keyword "tok" node, or a struct / union / enum /
+// typedef-name Type node); specFinish turns the list into the canonical type
+// ("unsigned int", "struct node", ...) and the storage class / qualifiers in attr.
+void specAdd(Node* type, Node* spec);
+void specFinish(Node* type);
+void fixVoidParams(Node* params);       // f(void) has no parameters
+void registerTypedefs(Node* decl);      // typedef int T;  ->  T becomes a TYPE_NAME
