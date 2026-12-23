@@ -4,12 +4,26 @@
 //   minic [options] file.c
 //   front end   --mode rd        hand-written lexer + recursive-descent parser (default)
 //               --mode yacc      Lex/Flex scanner + Yacc/Bison LALR(1) parser
-//   phases      --lexer --parser --derive --semantic --symbols --ir --cfg --opt
-//               --regalloc --codegen --machine --run --all     (text output)
+//   minic [options] a.c b.c ...      several files: each is compiled and assembled
+//                                    on its own, then linked into one program
+//   STAGE 1  compilation   --lexer --parser --derive --semantic --symbols --ir
+//                          --cfg --opt --regalloc --codegen (= --asm)
+//   STAGE 2  assemble/link --object  (x.o: machine code, symbols, relocations)
+//            and load      --link    (symbol resolution, relocations, link map)
+//                          --load    (segments placed in memory)
+//   STAGE 3  execution     --machine (decoded words in memory)  --run
+//            --all         everything (the default)
+//   separate steps, like gcc:
+//               -S x.c           write x.s (assembly)
+//               -c x.c y.c       write x.o y.o (ELF object files)
+//               x.o y.o -o prog  link them with crt0.o and libc.a into prog (ELF executable)
+//               --exec prog      load prog and run it
 //               --json           everything as JSON (used by the web front end)
 //               --grammar        print the BNF grammar of the chosen front end
 //   back end    -K n  registers   --alloc gc|ls   -O0
 //   limits      --steps n  --time ms  --stack KB
+//   input       --input "5 7\n"  or  --input-file data.txt   (what scanf / getchar read;
+//               without them, x.in next to x.c is used if it exists)
 //   batch       --batch <files or folders> --jobs 1,2,4      (thread pool)
 //   KPIs        --kpi <examples folder>                       (benchmark report)
 //   no file     interactive menu
@@ -28,6 +42,7 @@
 #include <sstream>
 #include <vector>
 #include "compile.h"
+#include "objfile.h"
 #include "hand_front.h"
 #include "threads.h"
 
@@ -100,7 +115,8 @@ static void printDiagnostics(const J& out) {
     for (auto& d : ds) {
         if (d.get("severity").sv() == "error") e++;
         if (d.get("severity").sv() == "warning") w++;
-        printf("%s\n", diagLine(d).c_str());
+        std::string file = out.get("files").size() > 1 ? d.get("file").sv() : "";
+        printf("%s%s\n", file.empty() ? "" : (file + ": ").c_str(), diagLine(d).c_str());
     }
     printf("Errors: %d   Warnings: %d\n", e, w);
 }
@@ -161,8 +177,13 @@ static void printRun(const J& out) {
     printf("check against the three-address code: %s\n", r.get("outputMatches").boolean() ? "same output and exit code" : "DIFFERENT");
 }
 
-static void printPhases(const J& out, const std::vector<std::string>& show) {
-    auto want = [&](const char* p) { return std::find(show.begin(), show.end(), p) != show.end() || std::find(show.begin(), show.end(), "all") != show.end(); };
+static bool wants(const std::vector<std::string>& show, const char* p) {
+    return std::find(show.begin(), show.end(), p) != show.end() || std::find(show.begin(), show.end(), "all") != show.end();
+}
+
+// ---- STAGE 1: the compiler phases of one C file ----
+static void printModule(const J& out, const std::vector<std::string>& show) {
+    auto want = [&](const char* p) { return wants(show, p); };
     if (want("lexer")) printTokens(out);
     if (want("parser") && !out.get("ast").isNull()) {
         title("SYNTAX TREE (AST)  - " + out.get("parse").get("kind").sv());
@@ -219,17 +240,80 @@ static void printPhases(const J& out, const std::vector<std::string>& show) {
         }
     }
     if (want("codegen") && !out.get("asm").isNull()) { title("RISC-V ASSEMBLY (RV32IMF)"); printf("%s", out.get("asm").get("text").sv().c_str()); }
+}
+
+static std::string hx(double v) { char b[16]; snprintf(b, sizeof b, "0x%08llx", (unsigned long long)v); return b; }
+
+// ---- STAGE 2: assembler, linker, loader ----
+static void printObject(const J& o) {
+    title("ASSEMBLER  " + o.get("source").sv() + " -> " + o.get("name").sv() + "  (ELF relocatable, " + std::to_string((long long)o.get("elfBytes").num()) + " bytes)");
+    if (!o.get("error").sv().empty()) { printf("%s\n", o.get("error").sv().c_str()); return; }
+    J sz = o.get("sizes");
+    printf("sections: .text %lld B   .rodata %lld B   .data %lld B\n\n", (long long)sz.get(".text").num(), (long long)sz.get(".rodata").num(), (long long)sz.get(".data").num());
+    printf("Disassembly of section .text (offsets inside this file):\n");
+    for (auto& e : o.get("text").items()) {
+        printf("  %04llx:  %s   %-30s", (unsigned long long)e.get("off").num(), e.get("h").sv().c_str(), e.get("t").sv().c_str());
+        if (!e.get("rel").sv().empty()) printf("  <- %s", e.get("rel").sv().c_str());
+        printf("\n");
+    }
+    printf("\nSymbol table (.symtab):\n  %-4s %-8s %-6s %-7s %-8s %s\n", "Num", "Value", "Size", "Bind", "Section", "Name");
+    for (auto& y : o.get("symbols").items())
+        printf("  %-4lld %08llx %-6lld %-7s %-8s %s\n", (long long)y.get("i").num(), (unsigned long long)y.get("value").num(), (long long)y.get("size").num(),
+               y.get("bind").sv().c_str(), y.get("sec").sv().c_str(), y.get("name").sv().c_str());
+    printf("\nRelocation table (.rela.text): %d entries\n", (int)o.get("relocs").size());
+    for (auto& r : o.get("relocs").items())
+        printf("  offset %04llx  %-22s %s%s\n", (unsigned long long)r.get("off").num(), r.get("type").sv().c_str(), r.get("sym").sv().c_str(),
+               r.get("external").boolean() ? "   (undefined here: another file must define it)" : "");
+}
+
+static void printLink(const J& l) {
+    title("LINKER  -> a.out");
+    for (auto& in : l.get("inputs").items())
+        printf("  input  %-22s %s%s\n", in.get("name").sv().c_str(), in.get("kind").sv().c_str(), in.get("reason").sv().empty() ? "" : ("  (" + in.get("reason").sv() + ")").c_str());
+    for (auto& m : l.get("archive").get("members").items())
+        if (!m.get("taken").boolean()) printf("  skip   libc.a(%s)  %s\n", m.get("name").sv().c_str(), m.get("reason").sv().c_str());
+    for (auto& e : l.get("errors").items()) printf("  ERROR  %s\n", e.get("msg").sv().c_str());
+    if (!l.get("ok").boolean()) return;
+    printf("\nRelocations applied:\n");
+    for (auto& r : l.get("relocs").items())
+        printf("  %s %-20s %-10s %s -> %s   %s\n", hx(r.get("P").num()).c_str(), r.get("type").sv().c_str(), r.get("sym").sv().c_str(),
+               r.get("before").sv().c_str(), r.get("after").sv().c_str(), r.get("formula").sv().c_str());
+    printf("\n%s", l.get("map").sv().c_str());
+}
+
+static void printLoad(const J& d) {
+    title("LOADER  a.out -> memory");
+    for (auto& s : d.get("steps").items()) printf("  %s %s\n", s.get("ok").boolean() ? "ok " : "ERR", s.get("msg").sv().c_str());
+    printf("\n  %-6s %-12s %-10s %s\n", "Seg", "Address", "Size", "Perm");
+    for (auto& s : d.get("segments").items())
+        printf("  %-6s %s  %-10lld %s\n", s.get("name").sv().c_str(), hx(s.get("vaddr").num()).c_str(), (long long)s.get("size").num(), s.get("perm").sv().c_str());
+}
+
+static void printProgram(const J& out, const std::vector<std::string>& show) {
+    auto want = [&](const char* p) { return wants(show, p); };
+    if (want("object")) {
+        for (auto& o : out.get("objects").items()) printObject(o);
+    }
+    if (want("link") && !out.get("link").isNull()) printLink(out.get("link"));
+    if (want("load") && !out.get("load").isNull()) printLoad(out.get("load"));
     if (want("machine") && !out.get("riscv").isNull()) {
-        title("MACHINE CODE");
-        printf("%-12s %-10s %-4s %s\n", "Address", "Word", "Fmt", "Instruction");
-        for (auto& m : out.get("riscv").get("program").items())
-            printf("0x%08llx  %s   %s    %s\n", (unsigned long long)m.get("a").num(), m.get("h").sv().c_str(), m.get("f").sv().c_str(), m.get("t").sv().c_str());
+        title("MACHINE CODE IN MEMORY  (fetched and decoded by the CPU)");
+        printf("%-12s %-10s %-4s %-34s %s\n", "Address", "Word", "Fmt", "Instruction", "From");
+        for (auto& m : out.get("riscv").get("program").items()) {
+            if (!m.get("lab").sv().empty()) printf("%s:\n", m.get("lab").sv().c_str());
+            printf("%s  %s   %s    %-34s %s\n", hx(m.get("a").num()).c_str(), m.get("h").sv().c_str(), m.get("f").sv().c_str(), m.get("t").sv().c_str(), m.get("obj").sv().c_str());
+        }
     }
     if (want("run") && !out.get("run").isNull()) printRun(out);
     title("DIAGNOSTICS");
     printDiagnostics(out);
     std::string st = out.get("stoppedAt").sv();
-    printf("%s\n", st.empty() ? "COMPILATION SUCCESSFUL" : ("Compilation stopped after " + st + " analysis.").c_str());
+    printf("%s\n", st.empty() ? "BUILD SUCCESSFUL" : ("Stopped after the " + st + " stage.").c_str());
+}
+
+static void printPhases(const J& out, const std::vector<std::string>& show) {
+    printModule(out, show);
+    printProgram(out, show);
 }
 
 static void printGrammar(const std::string& mode, const std::string& exe) {
@@ -354,7 +438,9 @@ static J kpiReport(const std::string& dir, Options base) {
     std::vector<std::string> valid, broken;
     for (auto& f : listC(dir)) {
         std::string name = f.substr(f.find_last_of("/\\") + 1);
-        (name[0] == '0' ? valid : broken).push_back(f);
+        int num = atoi(name.c_str());
+        bool isBroken = (num >= 10 && num <= 15) || name.find("_errors") != std::string::npos;   // the error examples
+        (isBroken ? broken : valid).push_back(f);
     }
     {
         long long before = 0, after = 0; int same = 0, total = 0, rvSame = 0;
@@ -444,6 +530,80 @@ static J kpiReport(const std::string& dir, Options base) {
         snprintf(buf, sizeof buf, "%d/%d programs give identical ASTs", same, (int)valid.size());
         row("NFR-08", "Hand-written and Lex/Yacc front ends agree", "100% identical ASTs", buf, same == (int)valid.size());
     }
+    // ---- separate compilation, linking and loading ----
+    {
+        Options o = fe; o.run = true;
+        int pass = 0;
+        std::string detail;
+        // 1. two files: main.c calls add() and reads the global 'base' of lib.c
+        std::vector<uint8_t> exe;
+        J a = buildProgram({{"main.c", "int add(int a, int b);\nint main() { printf(\"%d\\n\", add(3, 4)); return add(1, 1); }\n"},
+                            {"lib.c", "int base = 100;\nint add(int a, int b) { return a + b + base - 100; }\n"}}, o, &exe);
+        bool ok1 = a.get("link").get("ok").boolean() && a.get("run").get("output").sv() == "7\n" && (int)a.get("run").get("exit").num() == 2
+                   && exe.size() > 4 && exe[0] == 0x7f && exe[1] == 'E' && exe[2] == 'L' && exe[3] == 'F' && a.get("load").get("ok").boolean();
+        pass += ok1;
+        detail += std::string("2-file program ") + (ok1 ? "linked, loaded, ran correctly" : "FAILED");
+        // 2. undefined reference
+        J b = buildProgram({{"main.c", "int missing(int x);\nint main() { return missing(1); }\n"}}, o);
+        bool ok2 = b.get("stoppedAt").sv() == "linker" && b.str().find("undefined reference to `missing`") != std::string::npos;
+        pass += ok2;
+        detail += std::string("; undefined reference ") + (ok2 ? "reported" : "NOT reported");
+        // 3. multiple definition
+        J c = buildProgram({{"main.c", "int g = 1;\nint main() { return g; }\n"}, {"b.c", "int g = 2;\n"}}, o);
+        bool ok3 = c.get("stoppedAt").sv() == "linker" && c.str().find("multiple definition of `g`") != std::string::npos;
+        pass += ok3;
+        detail += std::string("; multiple definition ") + (ok3 ? "reported" : "NOT reported");
+        row("FR-15", "Separate compilation: object files link, load and run; link errors are caught", "3/3 cases", detail, pass == 3);
+    }
+    // ---- FR-16: the test programs give exactly the output gcc gives (tests/*.expected) ----
+    std::string tdir = dir + "/../tests";
+    std::vector<std::string> tests;
+    for (auto& f : listC(tdir)) { std::string e; if (readFile(f.substr(0, f.size() - 2) + ".expected", e)) tests.push_back(f); }
+    if (!tests.empty()) {
+        int ok = 0, total = 0, astSame = 0;
+        std::string failed;
+        for (auto& f : tests) {
+            std::string src, expect, input;
+            readFile(f, src);
+            readFile(f.substr(0, f.size() - 2) + ".expected", expect);
+            readFile(f.substr(0, f.size() - 2) + ".in", input);
+            for (const char* mode : {"rd", "yacc"}) {
+                Options o = base; o.mode = mode; o.input = input; o.trace = false;
+                J r = compileSource(src, o);
+                total++;
+                bool good = r.get("run").get("error").sv().empty() && r.get("run").get("output").sv() == expect && r.get("run").get("outputMatches").boolean();
+                if (good) ok++; else failed += " " + f.substr(f.find_last_of("/\\") + 1) + "(" + mode + ")";
+            }
+            Options a = fe, b = fe; a.mode = "rd"; b.mode = "yacc";
+            if (compileSource(src, a).get("ast").str() == compileSource(src, b).get("ast").str()) astSame++;
+        }
+        snprintf(buf, sizeof buf, "%d/%d runs (%d programs x 2 front ends) print exactly what gcc's program prints; ASTs identical for %d/%d", ok, total, (int)tests.size(), astSame, (int)tests.size());
+        row("FR-16", "Real C programs (arrays, pointers, structs, strings, malloc, switch, scanf ...) behave as with gcc", "100% identical output", buf + (failed.empty() ? std::string("") : "; failed:" + failed), ok == total && astSame == (int)tests.size());
+    }
+    // ---- FR-17: malformed input never crashes the compiler ----
+    {
+        std::vector<std::string> pool;
+        for (auto& f : tests) { std::string s; readFile(f, s); pool.push_back(s); }
+        for (auto& f : valid) { std::string s; readFile(f, s); pool.push_back(s); }
+        uint32_t seed = 2026;
+        auto rnd = [&](uint32_t n) { seed = seed * 1103515245u + 12345u; return (seed >> 8) % (n ? n : 1); };
+        const char* noise[] = {"{", "}", "(", ")", "[", "]", ";", ",", "+", "*", "&", "->", "'", "\"", "#", "@", "int ", "struct ", "if", "0x", "/*"};
+        int crashes = 0, reported = 0, n = 120;
+        for (int i = 0; i < n && !pool.empty(); i++) {
+            std::string m = pool[rnd((uint32_t)pool.size())];
+            for (int k = (int)rnd(5) + 1; k > 0 && !m.empty(); k--) {
+                size_t at = rnd((uint32_t)m.size());
+                switch (rnd(3)) { case 0: m.erase(at, 1); break; case 1: m.insert(at, noise[rnd(21)]); break; default: m.resize(at); }
+            }
+            Options o = base; o.mode = i % 2 ? "yacc" : "rd"; o.steps = 100000; o.trace = false;
+            try {
+                J r = compileSource(m, o);
+                for (auto& d : r.get("diagnostics").items()) if (d.get("severity").sv() == "error") { reported++; break; }
+            } catch (...) { crashes++; }
+        }
+        snprintf(buf, sizeof buf, "%d mutated programs: %d crashes, %d had their errors listed, the rest compiled", n, crashes, reported);
+        row("FR-17", "Malformed programs never crash the compiler: every error is listed", "0 crashes", buf, crashes == 0);
+    }
     return J::obj().set("rows", rows).set("hardwareThreads", (int)cs::hardwareThreads());
 }
 
@@ -487,7 +647,8 @@ int main(int argc, char** argv) {
     Options opt;
     std::vector<std::string> show, inputs;
     std::string jobsList = "1,2,4", kpiDir;
-    bool json = false, batch = false, grammar = false;
+    bool json = false, batch = false, grammar = false, compileOnly = false, asmOnly = false, inputGiven = false;
+    std::string outFile, execFile;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { if (i + 1 >= argc) { fprintf(stderr, "Missing value after '%s'\n", a.c_str()); exit(2); } return argv[++i]; };
@@ -499,16 +660,25 @@ int main(int argc, char** argv) {
         else if (a == "--time") opt.timeMs = atoll(next().c_str());
         else if (a == "--stack") opt.stackKB = atoll(next().c_str());
         else if (a == "--json") json = true;
+        else if (a == "--input") { opt.input = next(); for (size_t k = 0; k + 1 < opt.input.size(); k++) if (opt.input[k] == '\\' && opt.input[k + 1] == 'n') opt.input.replace(k, 2, "\n"); inputGiven = true; }
+        else if (a == "--input-file") { std::ifstream in(next(), std::ios::binary); std::stringstream b; b << in.rdbuf(); opt.input = b.str(); inputGiven = true; }
+        else if (a == "-c") compileOnly = true;
+        else if (a == "-S") asmOnly = true;
+        else if (a == "-o") outFile = next();
+        else if (a == "--exec") execFile = next();
         else if (a == "--grammar") grammar = true;
         else if (a == "--batch") batch = true;
         else if (a == "--jobs") jobsList = next();
         else if (a == "--kpi") kpiDir = next();
         else if (a == "--derive") { show.push_back("derive"); opt.derivation = true; }
         else if (a.rfind("--", 0) == 0) {
-            static const std::vector<std::string> phases = {"lexer", "parser", "semantic", "symbols", "ir", "cfg", "opt", "regalloc", "codegen", "machine", "run", "all"};
+            static const std::vector<std::string> phases = {"lexer", "parser", "semantic", "symbols", "ir", "cfg", "opt", "regalloc", "codegen",
+                                                            "object", "link", "load", "machine", "run", "all"};
             std::string p = a.substr(2);
+            if (p == "asm") p = "codegen";
+            if (p == "assemble") p = "object";
             if (std::find(phases.begin(), phases.end(), p) == phases.end()) {
-                fprintf(stderr, "Unknown option '%s'. Use --lexer, --parser, --derive, --semantic, --symbols, --ir, --cfg, --opt, --regalloc, --codegen, --machine, --run or --all.\n", a.c_str());
+                fprintf(stderr, "Unknown option '%s'. Use --lexer, --parser, --derive, --semantic, --symbols, --ir, --cfg, --opt, --regalloc, --codegen, --object, --link, --load, --machine, --run or --all.\n", a.c_str());
                 return 2;
             }
             show.push_back(p);
@@ -549,13 +719,120 @@ int main(int argc, char** argv) {
         if (json) printf("%s\n", J::obj().set("runs", all).set("hardwareThreads", (int)cs::hardwareThreads()).str().c_str());
         return 0;
     }
+    // ---------------- run an executable that was linked earlier ----------------
+    if (!execFile.empty()) {
+        std::string bytes;
+        if (!readFile(execFile, bytes)) { fprintf(stderr, "Cannot open file '%s'\n", execFile.c_str()); return 2; }
+        std::vector<uint8_t> elf(bytes.begin(), bytes.end());
+        SimLimits lim; lim.steps = opt.steps; lim.timeMs = opt.timeMs; lim.stackKB = opt.stackKB;
+        Process proc;
+        J load = loadExecutable(elf, lim, proc);
+        if (!proc.ok) { fprintf(stderr, "%s\n", load.get("error").sv().c_str()); return 1; }
+        J run = executeProcess(proc, lim);
+        if (json) { J::obj().set("load", load).set("riscv", run).write(std::cout); std::cout << "\n"; return 0; }
+        if (wants(show, "load")) printLoad(load);
+        printf("%s", run.get("output").sv().c_str());
+        if (!run.get("error").sv().empty()) { fprintf(stderr, "\n[RUNTIME ERROR] %s\n", run.get("error").sv().c_str()); return 1; }
+        fprintf(stderr, "[exit code %d, %lld instructions, %lld cycles]\n", (int)run.get("exit").num(), (long long)run.get("steps").num(), (long long)run.get("cycles").num());
+        return (int)run.get("exit").num() & 255;
+    }
     if (inputs.empty() && !json) { menu(opt); return 0; }
-    std::string src;
-    if (inputs.empty()) { std::stringstream ss; ss << std::cin.rdbuf(); src = ss.str(); }
-    else if (!readFile(inputs[0], src)) { fprintf(stderr, "Cannot open file '%s'\n", inputs[0].c_str()); return 2; }
-    J out = compileSource(src, opt);
+    auto ends = [](const std::string& f, const char* e) { size_t n = strlen(e); return f.size() >= n && f.compare(f.size() - n, n, e) == 0; };
+    auto base = [](std::string f) { size_t sl = f.find_last_of("/\\"); if (sl != std::string::npos) f = f.substr(sl + 1); size_t d = f.rfind('.'); return d == std::string::npos ? f : f.substr(0, d); };
+    auto writeBytes = [](const std::string& path, const std::vector<uint8_t>& b) {
+        std::ofstream f(path, std::ios::binary);
+        f.write((const char*)b.data(), (std::streamsize)b.size());
+        return (bool)f;
+    };
+
+    std::vector<SourceFile> sources;
+    std::vector<std::string> objectPaths;
+    if (inputs.empty()) { std::stringstream ss; ss << std::cin.rdbuf(); sources.push_back({"main.c", ss.str()}); }
+    for (auto& in : inputs) {
+        if (ends(in, ".o")) { objectPaths.push_back(in); continue; }
+        std::string src;
+        if (!readFile(in, src)) { fprintf(stderr, "Cannot open file '%s'\n", in.c_str()); return 2; }
+        std::string name = in;
+        size_t sl = name.find_last_of("/\\");
+        if (sl != std::string::npos) name = name.substr(sl + 1);
+        sources.push_back({name, src});
+        if (!inputGiven && ends(in, ".c")) {            // x.in next to x.c: the program's standard input
+            std::string data;
+            if (readFile(in.substr(0, in.size() - 2) + ".in", data)) opt.input = data;
+        }
+    }
+
+    // ---------------- link object files:  minic a.o b.o -o prog ----------------
+    if (!objectPaths.empty()) {
+        std::vector<ObjectFile> objs;
+        for (auto& sf : sources) {                      // .c files given together with .o files are compiled first
+            std::vector<std::vector<uint8_t>> ob;
+            Options o = opt; o.run = false;
+            J r = buildProgram({sf}, o, nullptr, &ob);
+            if (ob.empty()) { printDiagnostics(r); return 1; }
+            ObjectFile of; std::string err; readElfObject(ob[0], of, err); of.name = base(sf.name) + ".o"; of.source = sf.name;
+            objs.push_back(of);
+        }
+        for (auto& p : objectPaths) {
+            std::string bytes;
+            if (!readFile(p, bytes)) { fprintf(stderr, "Cannot open file '%s'\n", p.c_str()); return 2; }
+            ObjectFile of; std::string err;
+            if (!readElfObject(std::vector<uint8_t>(bytes.begin(), bytes.end()), of, err)) { fprintf(stderr, "%s: %s\n", p.c_str(), err.c_str()); return 1; }
+            of.name = base(p) + ".o"; of.source = p;
+            objs.push_back(of);
+        }
+        Executable exe;
+        J l = linkWithRuntime(objs, exe);
+        if (json) { l.write(std::cout); std::cout << "\n"; }
+        else printLink(l);
+        if (!exe.ok) return 1;
+        std::string outPath = outFile.empty() ? "a.out" : outFile;
+        if (!writeBytes(outPath, exe.elf)) { fprintf(stderr, "Cannot write '%s'\n", outPath.c_str()); return 2; }
+        if (!json) printf("\nwrote %s (%d bytes). Run it with:  minic --exec %s\n", outPath.c_str(), (int)exe.elf.size(), outPath.c_str());
+        return 0;
+    }
+
+    // ---------------- compile (and assemble) only:  minic -S / -c x.c ----------------
+    if (compileOnly || asmOnly) {
+        int rc = 0;
+        for (auto& sf : sources) {
+            std::vector<std::vector<uint8_t>> ob;
+            Options o = opt; o.run = false;
+            J r = buildProgram({sf}, o, nullptr, &ob);
+            const J& m = r.get("modules").size() ? r.get("modules").items()[0] : r;
+            if (!m.get("stoppedAt").sv().empty()) { printDiagnostics(r); rc = 1; continue; }
+            const std::string asmText = m.get("asm").get("text").sv();
+            std::string path = base(sf.name) + (asmOnly ? ".s" : ".o");
+            if (!outFile.empty() && sources.size() == 1) path = outFile;
+            bool ok = asmOnly ? writeBytes(path, std::vector<uint8_t>(asmText.begin(), asmText.end()))
+                              : (!ob.empty() && writeBytes(path, ob[0]));
+            if (!ok) { fprintf(stderr, "Cannot write '%s'\n", path.c_str()); rc = 2; continue; }
+            if (!asmOnly && wants(show, "object")) printObject(r.get("objects").items()[0]);
+            printf("%s -> %s\n", sf.name.c_str(), path.c_str());
+        }
+        return rc;
+    }
+
+    // ---------------- the whole tool chain ----------------
+    std::vector<uint8_t> exeBytes;
+    if (sources.size() == 1 && outFile.empty()) {
+        J out = compileSource(sources[0].source, opt);
+        if (json) { out.write(std::cout); std::cout << "\n"; return 0; }
+        if (show.empty()) show.push_back("all");
+        printPhases(out, show);
+        return out.get("stoppedAt").sv().empty() ? 0 : 1;
+    }
+    J out = buildProgram(sources, opt, &exeBytes);
     if (json) { out.write(std::cout); std::cout << "\n"; return 0; }
     if (show.empty()) show.push_back("all");
-    printPhases(out, show);
+    const auto& mods = out.get("modules").items();
+    for (size_t i = 0; i < mods.size(); i++) {
+        printf("\n================================  %s  ================================\n", sources[i].name.c_str());
+        printModule(mods[i], show);
+    }
+    printProgram(out, show);
+    if (!outFile.empty() && !exeBytes.empty()) {
+        if (writeBytes(outFile, exeBytes)) printf("wrote %s (%d bytes)\n", outFile.c_str(), (int)exeBytes.size());
+    }
     return out.get("stoppedAt").sv().empty() ? 0 : 1;
 }
