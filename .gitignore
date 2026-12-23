@@ -1,8 +1,9 @@
 # Generated build files
-compiler/build/
+compiler/minic
 compiler/minic.exe
-build/
-dist/
+compiler/minic_new.exe
+/build/
+/dist/
 
 # C/C++ artifacts
 *.o
@@ -25,4 +26,5 @@ venv/
 # Editors
 .vscode/
 .idea/
-'@ | Set-Content .gitignore
+
+.DS_Store

@@ -42,6 +42,12 @@ public:
     const std::vector<J>& items() const { return a; }
     std::string sv() const { return k == Str ? s : std::string(); }
     size_t size() const { return k == Arr ? a.size() : o.size(); }
+    const std::vector<std::pair<std::string, J>>& fields() const { return o; }
+    bool has(const std::string& key) const { for (auto& p : o) if (p.first == key) return true; return false; }
+    J& erase(const std::string& key) {
+        for (size_t i = 0; i < o.size(); i++) if (o[i].first == key) { o.erase(o.begin() + (long)i); break; }
+        return *this;
+    }
 
     void write(std::ostream& out) const {
         switch (k) {
