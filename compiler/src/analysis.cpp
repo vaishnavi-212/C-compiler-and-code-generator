@@ -100,12 +100,13 @@ int constantFolding(std::vector<Instr>& code) {
     int ch = 0;
     for (auto& i : code) {
         bool bin = i.op == "add" || i.op == "sub" || i.op == "mul" || i.op == "div" || i.op == "mod" ||
-                   i.op == "lt" || i.op == "gt" || i.op == "le" || i.op == "ge" || i.op == "eq" || i.op == "ne";
+                   i.op == "lt" || i.op == "gt" || i.op == "le" || i.op == "ge" || i.op == "eq" || i.op == "ne" ||
+                   i.op == "and" || i.op == "or" || i.op == "xor" || i.op == "shl" || i.op == "shr";
         if (bin && i.a.isConst() && i.b.isConst()) {
             bool cmp = i.op == "lt" || i.op == "gt" || i.op == "le" || i.op == "ge" || i.op == "eq" || i.op == "ne";
             Opnd r;
             if (i.isFloat) {
-                double x = num(i.a), y = num(i.b), v = 0;
+                float x = (float)num(i.a), y = (float)num(i.b), v = 0;
                 if (i.op == "div" && y == 0) continue;
                 if (i.op == "add") v = x + y; else if (i.op == "sub") v = x - y; else if (i.op == "mul") v = x * y;
                 else if (i.op == "div") v = x / y; else if (i.op == "lt") v = x < y; else if (i.op == "gt") v = x > y;
@@ -113,22 +114,29 @@ int constantFolding(std::vector<Instr>& code) {
                 else continue;
                 r = cmp ? Opnd::ic((long long)v) : Opnd::fc(v);
             } else {
-                long long x = i.a.iv, y = i.b.iv, v = 0;
-                if ((i.op == "div" || i.op == "mod") && y == 0) continue;
-                if (i.op == "add") v = x + y; else if (i.op == "sub") v = x - y; else if (i.op == "mul") v = x * y;
-                else if (i.op == "div") v = x / y; else if (i.op == "mod") v = x % y; else if (i.op == "lt") v = x < y;
-                else if (i.op == "gt") v = x > y; else if (i.op == "le") v = x <= y; else if (i.op == "ge") v = x >= y;
+                if (i.a.k != Opnd::IntC || i.b.k != Opnd::IntC) continue;
+                int32_t x = (int32_t)i.a.iv, y = (int32_t)i.b.iv;
+                long long v = 0;
+                if ((i.op == "div" || i.op == "mod") && y == 0) continue;           // left for run time: the error is reported there
+                if (i.op == "add") v = (int32_t)((uint32_t)x + (uint32_t)y); else if (i.op == "sub") v = (int32_t)((uint32_t)x - (uint32_t)y);
+                else if (i.op == "mul") v = (int32_t)((int64_t)x * y);
+                else if (i.op == "div") v = (x == INT32_MIN && y == -1) ? x : x / y;
+                else if (i.op == "mod") v = (x == INT32_MIN && y == -1) ? 0 : x % y;
+                else if (i.op == "and") v = x & y; else if (i.op == "or") v = x | y; else if (i.op == "xor") v = x ^ y;
+                else if (i.op == "shl") v = (int32_t)((uint32_t)x << (y & 31)); else if (i.op == "shr") v = x >> (y & 31);
+                else if (i.op == "lt") v = x < y; else if (i.op == "gt") v = x > y; else if (i.op == "le") v = x <= y; else if (i.op == "ge") v = x >= y;
                 else if (i.op == "eq") v = x == y; else v = x != y;
                 r = Opnd::ic(v);
             }
             i.op = "copy"; i.a = r; i.b = Opnd(); i.isFloat = false; ch++;
-        } else if ((i.op == "neg" || i.op == "not" || i.op == "i2f" || i.op == "f2i") && i.a.isConst()) {
+        } else if ((i.op == "neg" || i.op == "not" || i.op == "bnot" || i.op == "i2f" || i.op == "f2i") && i.a.isConst()) {
             Opnd r;
-            if (i.op == "neg") r = i.a.k == Opnd::FltC ? Opnd::fc(-i.a.fv) : Opnd::ic(-i.a.iv);
+            if (i.op == "neg") r = i.a.k == Opnd::FltC ? Opnd::fc(-i.a.fv) : Opnd::ic(-(int32_t)i.a.iv);
             else if (i.op == "not") r = Opnd::ic(num(i.a) == 0);
-            else if (i.op == "i2f") r = Opnd::fc(num(i.a));
-            else r = Opnd::ic((long long)num(i.a));
-            i.op = "copy"; i.a = r; ch++;
+            else if (i.op == "bnot") { if (i.a.k != Opnd::IntC) continue; r = Opnd::ic(~(int32_t)i.a.iv); }
+            else if (i.op == "i2f") r = Opnd::fc((float)num(i.a));
+            else { double t = std::trunc(num(i.a)); r = Opnd::ic(std::isnan(t) || t >= 2147483647.0 ? 2147483647 : t <= -2147483648.0 ? INT32_MIN : (long long)t); }
+            i.op = "copy"; i.a = r; i.isFloat = false; ch++;
         }
     }
     return ch;
@@ -145,7 +153,7 @@ int propagation(std::vector<Instr>& code) {
             if (it != val.end()) { o = it->second; ch++; }
         };
         if (i.op != "label" && i.op != "goto") { subst(i.a); subst(i.b); }
-        if (i.op == "call") {
+        if (i.op == "call" || i.op == "store") {          // a call or a store through a pointer may change any global
             for (auto it = val.begin(); it != val.end();)
                 if (it->first[0] == '@' || it->second.global) it = val.erase(it); else ++it;
         }
@@ -165,13 +173,14 @@ int algebraic(std::vector<Instr>& code) {
     for (auto& i : code) {
         auto isZ = [](const Opnd& o) { return o.isConst() && num(o) == 0; };
         auto isOne = [](const Opnd& o) { return o.isConst() && num(o) == 1; };
-        if ((i.op == "add" && isZ(i.b)) || (i.op == "sub" && isZ(i.b)) || ((i.op == "mul" || i.op == "div") && isOne(i.b))) {
+        bool idZero = (i.op == "or" || i.op == "xor" || i.op == "shl" || i.op == "shr") && isZ(i.b);
+        if ((i.op == "add" && isZ(i.b)) || (i.op == "sub" && isZ(i.b)) || ((i.op == "mul" || i.op == "div") && isOne(i.b)) || idZero) {
             if (i.isFloat && i.a.k == Opnd::IntC) continue;
             i.op = "copy"; i.b = Opnd(); ch++;
         } else if ((i.op == "add" && isZ(i.a)) || (i.op == "mul" && isOne(i.a))) {
             if (i.isFloat && i.b.k == Opnd::IntC) continue;
             i.op = "copy"; i.a = i.b; i.b = Opnd(); ch++;
-        } else if (i.op == "mul" && !i.isFloat && (isZ(i.a) || isZ(i.b))) {
+        } else if ((i.op == "mul" || i.op == "and") && !i.isFloat && (isZ(i.a) || isZ(i.b))) {
             i.op = "copy"; i.a = Opnd::ic(0); i.b = Opnd(); ch++;
         }
     }
@@ -273,7 +282,7 @@ J optimize(IRProgram& p) {
             P passes[] = {
                 {"constant-folding", constantFolding, "evaluate operations whose operands are constants"},
                 {"propagation", propagation, "replace a variable by the constant or copy it is known to hold (within a block)"},
-                {"algebraic-simplification", algebraic, "x+0, x-0, x*1, x/1, x*0"},
+                {"algebraic-simplification", algebraic, "x+0, x-0, x*1, x/1, x*0, x&0, x|0, x^0, x<<0, x>>0"},
                 {"branch-simplification", branches, "fold constant branches, drop unreachable code and unused labels"},
                 {"dead-code-elimination", deadCode, "remove assignments whose result is never used (liveness)"},
             };
