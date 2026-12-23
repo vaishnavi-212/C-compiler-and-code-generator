@@ -22,6 +22,7 @@
 #include "ir.h"
 #include "keywords.h"
 #include "parser.hpp"
+#include "preprocess.h"
 #include "threads.h"
 
 thread_local NodeArena g_arena;
@@ -29,6 +30,7 @@ thread_local DynamicArray<TokenRec> g_tokens;
 thread_local std::vector<Diag> g_diags;
 thread_local Node* g_root = nullptr;
 thread_local LexStats g_lexStats;
+thread_local std::set<std::string> g_typedefNames;
 
 typedef struct yy_buffer_state* YY_BUFFER_STATE;
 YY_BUFFER_STATE yy_scan_bytes(const char* bytes, int len);
@@ -51,7 +53,10 @@ J astJson(Node* n, AstStats& st, int depth = 0) {
     if (depth > st.depth) st.depth = depth;
     J o = J::obj();
     o.set("k", n->kind).set("t", n->text).set("l", n->line);
-    if (n->type != Ty::Unknown) o.set("ty", tyName(n->type));
+    if (n->ct.base != Ty::Unknown) o.set("ty", ctStr(n->ct));
+    else if (n->type != Ty::Unknown) o.set("ty", tyName(n->type));
+    if (n->ptr) o.set("p", n->ptr);
+    if (!n->attr.empty()) o.set("a", n->attr);
     if (!n->note.empty()) o.set("note", n->note);
     if (!n->kids.empty() && depth < 200) {
         J c = J::arr();
@@ -69,10 +74,7 @@ J astJson(Node* n, AstStats& st, int depth = 0) {
 // values are printed so the run shows the result.
 struct Snippet { bool on = false; int prefixLen = 0, lastLine = 1, suffixCol = 1; std::vector<std::string> declared; };
 
-bool isKw(const std::string& w) {
-    static const std::set<std::string> k = {"int", "float", "char", "void", "if", "else", "while", "for", "return", "break", "continue"};
-    return k.count(w) > 0;
-}
+bool isKw(const std::string& w) { return keywordTable().find(w) != nullptr; }
 
 std::string wrapSnippet(const std::string& src, Snippet& sn) {
     // a whole program has braces; a fragment does not
@@ -106,8 +108,8 @@ std::string wrapSnippet(const std::string& src, Snippet& sn) {
             size_t k = j;
             while (k < src.size() && isspace((unsigned char)src[k])) k++;
             bool call = k < src.size() && src[k] == '(';
-            if (stmtStart && (w == "int" || w == "float" || w == "char")) inDecl = true;
-            else if (!isKw(w) && w != "printf" && !call) {
+            if (stmtStart && (w == "int" || w == "float" || w == "char" || w == "double" || w == "long" || w == "unsigned")) inDecl = true;
+            else if (!isKw(w) && !call && !(prevSym == '.' || prevSym == '>')) {
                 bool isDeclName = inDecl && depth == 0 && (isKw(prevWord) || prevSym == ',');
                 if (isDeclName) declared.insert(w);
                 else if (!seen.count(w)) { seen.insert(w); used.push_back(w); }
@@ -325,12 +327,19 @@ int countDiags(const std::string& phase, const std::string& sev = "error") {
 
 // friendlier wording for Bison's verbose messages
 void prettifySyntax() {
-    static const std::vector<std::pair<std::string, std::string>> names = {
-        {"ID", "identifier"}, {"INTLIT", "integer literal"}, {"FLOATLIT", "float literal"}, {"CHARLIT", "char literal"},
-        {"STRLIT", "string literal"}, {"$end", "end of file"}, {"EQ", "'=='"}, {"NE", "'!='"}, {"LE", "'<='"}, {"GE", "'>='"},
-        {"AND", "'&&'"}, {"OR", "'||'"}, {"INC", "'++'"}, {"DEC", "'--'"}, {"INT", "'int'"}, {"FLOAT", "'float'"},
-        {"CHAR", "'char'"}, {"VOID", "'void'"}, {"IF", "'if'"}, {"ELSE", "'else'"}, {"WHILE", "'while'"}, {"FOR", "'for'"},
-        {"RETURN", "'return'"}, {"BREAK", "'break'"}, {"CONTINUE", "'continue'"}};
+    static const std::vector<std::pair<std::string, std::string>> names = [] {
+        std::vector<std::pair<std::string, std::string>> v = {
+            {"TYPE_NAME", "type name"}, {"ID", "identifier"}, {"INTLIT", "integer literal"}, {"FLOATLIT", "float literal"}, {"CHARLIT", "char literal"},
+            {"STRLIT", "string literal"}, {"$end", "end of file"}, {"EQ", "'=='"}, {"NE", "'!='"}, {"LE", "'<='"}, {"GE", "'>='"},
+            {"AND", "'&&'"}, {"OR", "'||'"}, {"INC", "'++'"}, {"DEC", "'--'"}, {"SHL", "'<<'"}, {"SHR", "'>>'"}, {"ARROW", "'->'"},
+            {"ELLIPSIS", "'...'"}, {"ADD_ASSIGN", "'+='"}, {"SUB_ASSIGN", "'-='"}, {"MUL_ASSIGN", "'*='"}, {"DIV_ASSIGN", "'/='"},
+            {"MOD_ASSIGN", "'%='"}, {"AND_ASSIGN", "'&='"}, {"OR_ASSIGN", "'|='"}, {"XOR_ASSIGN", "'^='"}, {"SHL_ASSIGN", "'<<='"}, {"SHR_ASSIGN", "'>>='"}};
+        const char* kws[] = {"auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for",
+                             "goto", "if", "inline", "int", "long", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch",
+                             "typedef", "union", "unsigned", "void", "volatile", "while"};
+        for (auto k : kws) { std::string u = k; for (auto& c : u) c = (char)toupper((unsigned char)c); v.push_back({u, std::string("'") + k + "'"}); }
+        return v;
+    }();
     for (auto& d : g_diags) {
         if (d.phase != "syntax") continue;
         std::string m = d.msg, out;
@@ -371,9 +380,11 @@ std::string diagLine(const J& d) {
     return s + d.get("msg").sv();
 }
 
-J compileSource(const std::string& original, const Options& opt) {
+// ---------------------------------------------------------------- STAGE 1: one C file -> assembly
+static J compileModule(const std::string& original, const Options& opt, IRProgram& irOut, IRProgram& irBeforeOut, std::string& asmOut, bool allowFragment) {
     // fresh per-compilation state (thread_local: each worker thread has its own)
-    g_arena.all.clear();
+    g_arena.clear();
+    g_typedefNames.clear();
     g_tokens.clear();
     g_diags.clear();
     g_root = nullptr;
@@ -384,7 +395,9 @@ J compileSource(const std::string& original, const Options& opt) {
     auto T0 = Clock::now();
     std::string stopped;
     Snippet sn;
-    std::string src = wrapSnippet(original, sn);
+    // a fragment such as "a = b * c + d" is wrapped in main() - only when the program is ONE file:
+    // in a multi-file program a file with nothing but global variables is a normal module
+    std::string src = allowFragment ? wrapSnippet(original, sn) : original;
     if (sn.on) {
         std::string names;
         for (auto& d : sn.declared) names += (names.empty() ? "" : ", ") + d;
@@ -397,6 +410,19 @@ J compileSource(const std::string& original, const Options& opt) {
     }
     out.set("mode", opt.mode);
 
+    // =============================== PREPROCESSOR ===============================
+    {
+        auto t = Clock::now();
+        PPStats pp;
+        src = preprocess(src, pp);
+        timing.set("preprocess", msSince(t));
+        out.set("preprocess", J::obj().set("defines", pp.defines).set("expansions", pp.expansions).set("includes", pp.includes)
+                                   .set("conditionals", pp.conditionals).set("changed", pp.changed).set("macros", pp.macros)
+                                   .set("text", pp.changed ? src : std::string("")));
+        kpi.set("macroExpansions", pp.expansions);
+        if (countDiags("preprocessor")) stopped = "preprocessor";
+    }
+
     CstArena cstArena;
     CNode* cstRoot = nullptr;
     J tokenArray, kwStats;
@@ -404,7 +430,9 @@ J compileSource(const std::string& original, const Options& opt) {
     int lines = 1; for (char c : original) if (c == '\n') lines++;
 
     // =============================== FRONT END ===============================
-    if (opt.mode == "yacc") {
+    if (!stopped.empty()) {
+        timing.set("lex", 0.0); timing.set("parse", 0.0);
+    } else if (opt.mode == "yacc") {
         cs::lock_guard<cs::mutex> lock(g_yaccMutex);          // critical section: Flex/Bison globals
         // PHASE 1: a stand-alone scan so the token table shows every token even after a syntax error
         auto t = Clock::now();
@@ -522,7 +550,7 @@ J compileSource(const std::string& original, const Options& opt) {
     out.set("astStats", J::obj().set("nodes", ast0.nodes).set("depth", ast0.depth));
     int lexErr = countDiags("lexical"), synErr = countDiags("syntax");
     kpi.set("lexErrors", lexErr).set("syntaxErrors", synErr).set("astNodes", ast0.nodes);
-    if (lexErr || synErr || !g_root) stopped = lexErr ? "lexical" : "syntax";
+    if (stopped.empty() && (lexErr || synErr || !g_root)) stopped = lexErr ? "lexical" : "syntax";
 
     // =============================== SEMANTIC ===============================
     IRProgram ir, irBefore;
@@ -535,17 +563,19 @@ J compileSource(const std::string& original, const Options& opt) {
         out.set("ast", astJson(g_root, ast1));       // now annotated with types
         J syms = J::arr();
         for (auto& s : sem.table.symbols()) {
-            J ps = J::arr(); for (Ty p : s->params) ps.push(tyName(p));
-            syms.push(J::obj().set("name", s->name).set("kind", s->kind).set("type", tyName(s->type)).set("params", ps)
+            if (s->builtin && s->uses == 0) continue;       // library functions are listed only when used
+            J ps = J::arr(); for (auto& p : s->pct) ps.push(ctStr(p));
+            syms.push(J::obj().set("name", s->name).set("kind", s->kind).set("type", ctStr(s->ct)).set("params", ps)
+                          .set("size", s->kind == "variable" || s->kind == "parameter" ? ctSize(s->ct) : 0).set("memory", s->inMemory() && s->kind != "function")
                           .set("line", s->line).set("level", s->level).set("scope", s->scope).set("uses", s->uses)
                           .set("bucket", s->bucket).set("ir", s->irName).set("builtin", s->builtin).set("defined", s->defined));
         }
         double avgProbe = sem.table.lookups ? (double)sem.table.probes / sem.table.lookups : 0;
         out.set("symbols", J::obj().set("list", syms).set("buckets", HashTable::SIZE).set("lookups", sem.table.lookups)
                                .set("probes", sem.table.probes).set("avgProbes", avgProbe)
-                               .set("checks", sem.checks).set("casts", sem.casts).set("resolved", sem.resolved));
+                               .set("checks", sem.checks).set("casts", sem.casts).set("resolved", sem.resolved).set("records", sem.recordsJson));
         int semErr = countDiags("semantic");
-        kpi.set("symbols", (int)sem.table.symbols().size()).set("semanticErrors", semErr).set("avgProbes", avgProbe)
+        kpi.set("symbols", (int)syms.size()).set("semanticErrors", semErr).set("avgProbes", avgProbe)
            .set("typeChecks", sem.checks).set("implicitCasts", sem.casts);
         if (semErr) stopped = "semantic";
     }
@@ -572,7 +602,7 @@ J compileSource(const std::string& original, const Options& opt) {
         std::string asmText;
         J cg = generateRiscv(ir, opt.K, asmText, opt.graphColouring);
         timing.set("codegen", msSince(t));
-        if (!cg.get("error").sv().empty()) g_diags.push_back({"codegen", "error", 0, 0, cg.get("error").sv()});
+        if (!cg.get("error").sv().empty()) { g_diags.push_back({"codegen", "error", 0, 0, cg.get("error").sv()}); stopped = "codegen"; }
 
         size_t n0 = 0, n1 = 0;
         for (auto& f : irBefore.funcs) n0 += f.code.size();
@@ -580,32 +610,9 @@ J compileSource(const std::string& original, const Options& opt) {
         kpi.set("irBefore", n0).set("irAfter", n1).set("irReduction", n0 ? 100.0 * (double)(n0 - n1) / (double)n0 : 0.0)
            .set("spills", (int)cg.get("spills").num());
 
-        if (opt.run) {
-            t = Clock::now();
-            SimLimits lim; lim.steps = opt.steps; lim.timeMs = opt.timeMs; lim.stackKB = opt.stackKB;
-            J sim = simulateRiscv(asmText, lim);
-            timing.set("run", msSince(t));
-            int machine = (int)sim.get("program").size();
-            cg.set("instructions", machine);
-            out.set("riscv", sim);
-            // reference runs of the three-address code (before and after optimisation)
-            auto tv = Clock::now();
-            RunResult r0 = runProgram(irBefore, opt.steps, opt.timeMs);
-            RunResult r1 = runProgram(ir, opt.steps, opt.timeMs);
-            timing.set("verify", msSince(tv));
-            std::string simErr = sim.get("error").sv(), simOut = sim.get("output").sv();
-            int simExit = (int)sim.get("exit").num();
-            if (!simErr.empty()) g_diags.push_back({"runtime", "error", 0, 0, simErr});
-            out.set("run", J::obj().set("output", simOut).set("exit", simExit).set("error", simErr).set("limitHit", sim.get("limitHit"))
-                               .set("steps", sim.get("steps")).set("cycles", sim.get("cycles")).set("cpi", sim.get("cpi"))
-                               .set("ms", sim.get("ms")).set("limit", opt.steps).set("limits", sim.get("limits")).set("memory", sim.get("memory"))
-                               .set("irSteps", r1.steps).set("irStepsUnoptimised", r0.steps).set("irOutput", r1.out).set("irError", r1.error)
-                               .set("outputMatches", simErr.empty() && r1.error.empty() && simOut == r1.out && simExit == r1.exitCode)
-                               .set("optimiserPreserved", r0.error.empty() && r1.error.empty() && r0.out == r1.out && r0.exitCode == r1.exitCode));
-            kpi.set("asmInstructions", machine).set("vmSteps", r1.steps).set("vmStepsUnoptimised", r0.steps)
-               .set("rvRetired", sim.get("steps")).set("rvCycles", sim.get("cycles")).set("cpi", sim.get("cpi"))
-               .set("stalls", sim.get("stalls")).set("flushes", sim.get("flushes"));
-        }
+        asmOut = asmText;
+        irOut = ir;
+        irBeforeOut = irBefore;
         out.set("asm", cg);
     }
 
@@ -616,5 +623,248 @@ J compileSource(const std::string& original, const Options& opt) {
     out.set("timing", timing);
     out.set("kpi", kpi);
     out.set("K", opt.K);
+    return out;
+}
+
+// ============================================================================
+// The whole tool chain for a program made of one or more C files:
+//   STAGE 1  compile every file:        x.c -> x.s        (the 8 compiler phases)
+//   STAGE 2  assemble every file:       x.s -> x.o        (ELF relocatable)
+//            link with crt0.o + libc.a: *.o -> a.out      (ELF executable)
+//            load:                      a.out -> process in memory
+//   STAGE 3  execute on the RV32IMF CPU, and check the result against the
+//            three-address-code interpreter
+// Like make, the later stages only run when every file compiled cleanly.
+// ============================================================================
+namespace {
+
+struct RuntimeObj { ObjectFile obj; J json; };
+
+// crt0.o and the libc.a members are assembled once (thread-safe static initialisation)
+const std::vector<RuntimeObj>& runtimeObjects() {
+    static const std::vector<RuntimeObj> v = [] {
+        std::vector<RuntimeObj> r;
+        for (auto& src : runtimeSources()) {
+            RuntimeObj ro;
+            ObjectFile tmp;
+            ro.json = assembleModule(src.member, src.file, src.text, tmp);
+            std::vector<uint8_t> elf = writeElfObject(tmp);
+            std::string err;
+            readElfObject(elf, ro.obj, err);
+            ro.obj.name = src.member; ro.obj.source = src.file;
+            r.push_back(std::move(ro));
+        }
+        return r;
+    }();
+    return v;
+}
+
+std::string objNameFor(const std::string& file) {
+    std::string b = file;
+    size_t sl = b.find_last_of("/\\");
+    if (sl != std::string::npos) b = b.substr(sl + 1);
+    size_t dot = b.rfind('.');
+    if (dot != std::string::npos) b = b.substr(0, dot);
+    return (b.empty() ? "a" : b) + ".o";
+}
+
+void addNumbers(J& into, const J& from) {
+    for (auto& f : from.fields()) {
+        if (f.second.isNull() || f.second.size() || f.second.sv().size()) continue;
+        into.set(f.first, into.get(f.first).num() + f.second.num());
+    }
+}
+
+// one IR program for the reference interpreter (strings renumbered per file)
+IRProgram mergeIR(const std::vector<IRProgram>& ps) {
+    IRProgram m;
+    for (auto& p : ps) {
+        long long base = (long long)m.strings.size();
+        for (auto& s : p.strings) m.strings.push_back(s);
+        for (auto g : p.globals) {
+            for (auto& it : g.items) if (it.kind == 's' && it.sym.rfind(".str", 0) == 0) it.sym = ".str" + std::to_string(std::stoll(it.sym.substr(4)) + base);
+            m.globals.push_back(g);
+        }
+        for (auto& pr : p.protos) m.protos[pr.first] = pr.second;
+        for (auto f : p.funcs) {
+            for (auto& in : f.code) for (Opnd* o : {&in.dst, &in.a, &in.b}) if (o->k == Opnd::Str) o->iv += base;
+            m.funcs.push_back(std::move(f));
+        }
+    }
+    return m;
+}
+
+}  // namespace
+
+J linkWithRuntime(const std::vector<ObjectFile>& objects, Executable& exe) {
+    std::vector<ObjectFile> inputs{runtimeObjects()[0].obj}, archive;
+    for (auto& o : objects) inputs.push_back(o);
+    for (size_t k = 1; k < runtimeObjects().size(); k++) archive.push_back(runtimeObjects()[k].obj);
+    return linkObjects(inputs, archive, exe);
+}
+
+J buildProgram(const std::vector<SourceFile>& files, const Options& opt, std::vector<uint8_t>* exeOut, std::vector<std::vector<uint8_t>>* objOut) {
+    auto T0 = Clock::now();
+    J out = J::obj(), mods = J::arr(), diags = J::arr(), timing = J::obj(), kpi = J::obj();
+    std::vector<IRProgram> irs, irsBefore;
+    std::vector<std::string> asms;
+    std::string stopped;
+    J names = J::arr();
+    for (auto& f : files) names.push(f.name);
+    out.set("mode", opt.mode).set("K", opt.K).set("files", names);
+
+    // ---------------- STAGE 1: compile each file on its own ----------------
+    for (size_t i = 0; i < files.size(); i++) {
+        IRProgram ir, irB;
+        std::string asmText;
+        J m = compileModule(files[i].source, opt, ir, irB, asmText, files.size() == 1);
+        m.set("file", files[i].name);
+        for (auto& d : m.get("diagnostics").items()) { J c = d; c.set("file", files[i].name).set("fileIndex", (long long)i); diags.push(c); }
+        if (stopped.empty() && !m.get("stoppedAt").sv().empty()) { stopped = m.get("stoppedAt").sv(); out.set("stoppedFile", files[i].name); }
+        addNumbers(timing, m.get("timing"));
+        addNumbers(kpi, m.get("kpi"));
+        irs.push_back(std::move(ir)); irsBefore.push_back(std::move(irB)); asms.push_back(asmText);
+        mods.push(std::move(m));
+    }
+    kpi.set("files", (long long)files.size());
+    if (files.size() > 1) kpi.set("irReduction", kpi.get("irBefore").num() ? 100.0 * (kpi.get("irBefore").num() - kpi.get("irAfter").num()) / kpi.get("irBefore").num() : 0.0);
+    out.set("modules", mods);
+
+    // ---------------- STAGE 2: assemble, link, load ----------------
+    Process proc;
+    bool loaded = false;
+    if (stopped.empty()) {
+        auto t = Clock::now();
+        std::vector<ObjectFile> inputs;
+        J objs = J::arr();
+        inputs.push_back(runtimeObjects()[0].obj);                 // crt0.o first: it holds _start
+        long long machine = 0;
+        for (size_t i = 0; i < files.size(); i++) {
+            ObjectFile o;
+            std::string oname = objNameFor(files[i].name);
+            J aj = assembleModule(oname, files[i].name, asms[i], o);
+            if (!aj.get("error").sv().empty()) {
+                stopped = "assembler";
+                J d = J::obj().set("phase", "assembler").set("severity", "error").set("line", 0).set("col", 0).set("msg", aj.get("error").sv()).set("file", files[i].name);
+                diags.push(d);
+            }
+            // the linker reads the object file back from its ELF bytes, as a real linker would
+            std::vector<uint8_t> elf = writeElfObject(o);
+            if (objOut) objOut->push_back(elf);
+            ObjectFile back;
+            std::string err;
+            if (!readElfObject(elf, back, err)) { stopped = "assembler"; diags.push(J::obj().set("phase", "assembler").set("severity", "error").set("line", 0).set("msg", "cannot read back " + oname + ": " + err)); }
+            back.name = oname; back.source = files[i].name;
+            inputs.push_back(back);
+            machine += (long long)(o.sec[SEC_TEXT].size() / 4);
+            aj.set("fileIndex", (long long)i);
+            objs.push(std::move(aj));
+        }
+        J rt = J::arr();
+        for (auto& r : runtimeObjects()) rt.push(r.json);
+        out.set("objects", objs).set("runtime", rt);
+        timing.set("assemble", msSince(t));
+        kpi.set("asmInstructions", machine);
+
+        if (stopped.empty()) {
+            t = Clock::now();
+            std::vector<ObjectFile> archive;
+            for (size_t k = 1; k < runtimeObjects().size(); k++) archive.push_back(runtimeObjects()[k].obj);
+            Executable exe;
+            J link = linkObjects(inputs, archive, exe);
+            timing.set("link", msSince(t));
+            for (auto& e : link.get("errors").items())
+                diags.push(J::obj().set("phase", "linker").set("severity", "error").set("line", 0).set("col", 0).set("msg", e.get("msg").sv()));
+            kpi.set("relocations", link.get("stats").get("relocations").num()).set("linkedObjects", link.get("stats").get("objects").num());
+            out.set("link", link);
+            if (!exe.ok) stopped = "linker";
+            else {
+                if (exeOut) *exeOut = exe.elf;
+                t = Clock::now();
+                SimLimits lim; lim.steps = opt.steps; lim.timeMs = opt.timeMs; lim.stackKB = opt.stackKB; lim.input = opt.input;
+                J load = loadExecutable(exe.elf, lim, proc);
+                timing.set("load", msSince(t));
+                out.set("load", load);
+                if (!proc.ok) {
+                    stopped = "loader";
+                    diags.push(J::obj().set("phase", "loader").set("severity", "error").set("line", 0).set("col", 0).set("msg", load.get("error").sv()));
+                } else loaded = true;
+            }
+        }
+    }
+
+    // ---------------- STAGE 3: execute ----------------
+    if (loaded && opt.run) {
+        auto t = Clock::now();
+        SimLimits lim; lim.steps = opt.steps; lim.timeMs = opt.timeMs; lim.stackKB = opt.stackKB; lim.input = opt.input;
+        J sim = executeProcess(proc, lim);
+        timing.set("run", msSince(t));
+        // tie every machine word back to its object file and assembly line
+        const J& link = out.get("link");
+        struct Piece { uint32_t a, n; int mod; std::string obj; };
+        std::vector<Piece> pieces;
+        for (auto& sec : link.get("layout").items()) {
+            if (sec.get("name").sv() != ".text") continue;
+            for (auto& pc : sec.get("pieces").items()) {
+                int mod = -1;
+                for (size_t i = 0; i < out.get("objects").size(); i++)
+                    if (out.get("objects").items()[i].get("name").sv() == pc.get("obj").sv()) mod = (int)i;
+                pieces.push_back({(uint32_t)pc.get("addr").num(), (uint32_t)pc.get("size").num(), mod, pc.get("obj").sv()});
+            }
+        }
+        J prog = J::arr();
+        for (auto& e : sim.get("program").items()) {
+            J c = e;
+            uint32_t a = (uint32_t)e.get("a").num();
+            for (auto& p : pieces)
+                if (a >= p.a && a < p.a + p.n) {
+                    c.set("obj", p.obj);
+                    if (p.mod >= 0) {
+                        const J& lst = out.get("objects").items()[p.mod].get("text");
+                        size_t k = (a - p.a) / 4;
+                        if (k < lst.size()) c.set("l", lst.items()[k].get("l")).set("m", p.mod);
+                    }
+                }
+            prog.push(std::move(c));
+        }
+        sim.set("program", prog);
+        auto tv = Clock::now();
+        IRProgram all = mergeIR(irs), allBefore = mergeIR(irsBefore);
+        RunResult r0 = runProgram(allBefore, opt.steps, opt.timeMs, opt.input);
+        RunResult r1 = runProgram(all, opt.steps, opt.timeMs, opt.input);
+        timing.set("verify", msSince(tv));
+        std::string simErr = sim.get("error").sv(), simOut = sim.get("output").sv();
+        int simExit = (int)sim.get("exit").num();
+        if (!simErr.empty()) {
+            diags.push(J::obj().set("phase", "runtime").set("severity", "error").set("line", 0).set("col", 0).set("msg", simErr));
+            stopped = "runtime";
+        }
+        out.set("run", J::obj().set("output", simOut).set("exit", simExit).set("error", simErr).set("limitHit", sim.get("limitHit"))
+                           .set("steps", sim.get("steps")).set("cycles", sim.get("cycles")).set("cpi", sim.get("cpi"))
+                           .set("ms", sim.get("ms")).set("limit", opt.steps).set("limits", sim.get("limits")).set("memory", sim.get("memory"))
+                           .set("irSteps", r1.steps).set("irStepsUnoptimised", r0.steps).set("irOutput", r1.out).set("irError", r1.error)
+                           .set("outputMatches", simErr.empty() && r1.error.empty() && simOut == r1.out && simExit == r1.exitCode)
+                           .set("optimiserPreserved", r0.error.empty() && r1.error.empty() && r0.out == r1.out && r0.exitCode == r1.exitCode));
+        kpi.set("vmSteps", r1.steps).set("vmStepsUnoptimised", r0.steps)
+           .set("rvRetired", sim.get("steps")).set("rvCycles", sim.get("cycles")).set("cpi", sim.get("cpi"))
+           .set("stalls", sim.get("stalls")).set("flushes", sim.get("flushes"));
+        out.set("riscv", sim);
+    }
+    timing.set("total", msSince(T0));
+    int warnings = 0;
+    for (auto& d : diags.items()) if (d.get("severity").sv() == "warning") warnings++;
+    kpi.set("warnings", warnings);
+    out.set("diagnostics", diags).set("stoppedAt", stopped).set("timing", timing).set("kpi", kpi);
+    return out;
+}
+
+// A single file: the result of its compilation is placed at the top level
+// (tokens, ast, ir, asm ...) next to the program-wide results.
+J compileSource(const std::string& original, const Options& opt) {
+    J p = buildProgram({SourceFile{"main.c", original}}, opt);
+    const J& m = p.get("modules").items()[0];
+    J out = p;
+    out.erase("modules");
+    for (auto& f : m.fields()) if (!out.has(f.first)) out.set(f.first, f.second);
     return out;
 }
