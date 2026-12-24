@@ -146,6 +146,8 @@ def grammar_info():
     rep_path = os.path.join(COMP, "build", "parser.output")
     if os.path.exists(rep_path):
         rep = read(rep_path)
+        conflicts = re.findall(r"^State \d+ conflicts: (.*)$", rep, re.M)
+        out["conflicts"] = sum(int(n) for line in conflicts for n in re.findall(r"\d+", line))
         gram = rep.split("\n\nTerminals")[0]
         lhs = None
         for line in gram.splitlines():
@@ -185,6 +187,10 @@ def grammar_info():
             if act.startswith("/*"):            # a multi-line action: take the following lines
                 act = " ".join(x.strip() for x in spec_lines[idx + 1:idx + 7]).split("}  ")[0]
             t = re.search(r'tok\([^,]+,\s*"(\w+)",\s*"(\w+)"\)', act)
+            if "intTok" in act or "floatTok" in act:
+                t = None
+                out["lex"].append({"re": m.group(1), "token": "INT_LITERAL" if "intTok" in act else "FLOAT_LITERAL", "cls": "literal", "action": act.strip()})
+                continue
             token = t.group(2) if t else ("error" if "Error" in act else ("skip" if act.strip() in ("", "}") else ""))
             if "keywordTable" in act:
                 token = "keyword or IDENTIFIER"

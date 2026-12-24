@@ -570,7 +570,7 @@ function viewParse(p, body, r) {
   const rules = grammarOf(r.mode);
   const ruleUse = P.ruleUse || {};
   const statsHtml = yacc
-    ? `<div class="stats">${stat(P.shifts, "shifts")}${stat(P.reductions, "reductions")}${stat(P.maxStack, "deepest stack")}${stat(Object.keys((S.grammar || {}).states || {}).length, "LALR(1) states")}${stat(0, "conflicts")}${stat(fmtMs(r.timing.parse), "parse time")}</div>`
+    ? `<div class="stats">${stat(P.shifts, "shifts")}${stat(P.reductions, "reductions")}${stat(P.maxStack, "deepest stack")}${stat(Object.keys((S.grammar || {}).states || {}).length, "LALR(1) states")}${stat(S.grammar?.conflicts ?? "—", "conflicts")}${stat(fmtMs(r.timing.parse), "parse time")}</div>`
     : `<div class="stats">${stat(P.calls, "rule functions called")}${stat(P.matches, "tokens matched")}${stat(P.maxDepth, "deepest call stack")}${stat(rules.length, "grammar rules")}${stat("0", "backtracking")}${stat(fmtMs(r.timing.parse), "parse time")}</div>`;
   if (S.parseView === "states") return viewStates(body);
   if (S.parseView === "trace") return yacc ? viewLRTrace(body, r, statsHtml) : viewRDTrace(body, r, statsHtml);
@@ -715,7 +715,7 @@ function firstFollowHtml(rules) {
 function viewStates(body) {
   const G = S.grammar || { states: {} };
   const ids = Object.keys(G.states).map(Number).sort((a, b) => a - b);
-  body.innerHTML = `<div class="stats">${stat(ids.length, "LALR(1) states")}${stat(G.rules.length - 1, "grammar rules")}${stat(0, "conflicts")}</div>
+  body.innerHTML = `<div class="stats">${stat(ids.length, "LALR(1) states")}${stat(G.rules.length - 1, "grammar rules")}${stat(S.grammar?.conflicts ?? "—", "conflicts")}</div>
     <div class="lr-ctl"><label>State <input type="number" id="stIn" min="0" max="${ids.length - 1}" value="${Math.max(0, S.lr.sel)}" style="width:80px;background:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 8px"></label><span class="note">Items show where the parser is inside each rule (the dot). Actions say what to do on each lookahead.</span></div>
     <div class="box"><div class="bb items" id="stView"></div></div>`;
   const show = () => { const n = +$("#stIn").value; S.lr.sel = n; $("#stView").innerHTML = stateHtml(n); };
