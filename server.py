@@ -207,20 +207,37 @@ def grammar_info():
     return out
 
 
+def first_comment(src, default):
+    first = src.splitlines()[0] if src else ""
+    return first[2:].strip() if first.startswith("//") else default
+
+
 def examples():
+    """Single-file examples (x.c) and multi-file programs (a folder of .c files)."""
     res = []
     if os.path.isdir(EXAMPLES):
         for name in sorted(os.listdir(EXAMPLES)):
+            path = os.path.join(EXAMPLES, name)
             if name.endswith(".c"):
-                src = read(os.path.join(EXAMPLES, name))
-                first = src.splitlines()[0] if src else ""
-                title = first[2:].strip() if first.startswith("//") else name
-                res.append({"file": name, "title": title, "source": src})
+                src = read(path)
+                inp = os.path.join(EXAMPLES, name[:-2] + ".in")
+                res.append({"file": name, "title": first_comment(src, name), "source": src,
+                            "input": read(inp) if os.path.exists(inp) else "",
+                            "files": [{"name": "main.c" if name[0].isdigit() else name, "source": src}]})
+            elif os.path.isdir(path):
+                cs = sorted(f for f in os.listdir(path) if f.endswith(".c"))
+                cs.sort(key=lambda f: (f != "main.c", f))          # main.c first
+                if not cs:
+                    continue
+                files = [{"name": f, "source": read(os.path.join(path, f))} for f in cs]
+                res.append({"file": name + "/", "title": first_comment(files[0]["source"], name), "source": files[0]["source"],
+                            "files": files})
     return res
 
 
-SOURCES = ["build/parser.cpp", "build/lexer.cpp", "src/hand_lexer.cpp", "src/hand_parser.cpp", "src/grammar.cpp",
-           "src/semantic.cpp", "src/irgen.cpp", "src/analysis.cpp", "src/codegen.cpp", "src/vm.cpp", "src/riscv.cpp",
+SOURCES = ["build/parser.cpp", "build/lexer.cpp", "src/preprocess.cpp", "src/hand_lexer.cpp", "src/hand_parser.cpp", "src/grammar.cpp",
+           "src/semantic.cpp", "src/irgen.cpp", "src/analysis.cpp", "src/codegen.cpp", "src/vm.cpp",
+           "src/isa.cpp", "src/assembler.cpp", "src/elf.cpp", "src/linker.cpp", "src/loader.cpp", "src/cpu.cpp",
            "src/compile.cpp", "src/threads_win32.cpp", "src/main.cpp"]
 
 
@@ -279,17 +296,48 @@ def option_args(req):
     return args
 
 
-def compile_source(source, **req):
-    with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False, encoding="utf-8") as f:
-        f.write(source)
-        path = f.name
+SAFE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,40}\.c$")
+
+
+def compile_files(files, **req):
+    """Compile a program made of one or more C files. Each file is compiled and
+    assembled separately; the compiler then links the object files together."""
+    if not files:
+        files = [{"name": "main.c", "source": ""}]
+    if len(files) > 8:
+        return {"fatal": "At most 8 source files."}
+    names = set()
+    for f in files:
+        n = str(f.get("name", ""))
+        if not SAFE.match(n):
+            return {"fatal": "File name '%s' is not allowed: use letters, digits and _ and end with .c" % n}
+        if n in names:
+            return {"fatal": "Two files are called '%s'." % n}
+        names.add(n)
+    d = tempfile.mkdtemp(prefix="minic_")
     try:
-        return run_minic(option_args(req) + [path])
+        paths = []
+        for f in files:
+            p = os.path.join(d, f["name"])
+            with open(p, "w", encoding="utf-8") as fh:
+                fh.write(str(f.get("source", "")))
+            paths.append(p)
+        extra = []
+        if req.get("input"):
+            ip = os.path.join(d, "stdin.txt")
+            with open(ip, "w", encoding="utf-8") as fh:
+                fh.write(str(req["input"])[:100000])
+            extra = ["--input-file", ip]
+        else:
+            extra = ["--input", ""]                     # no input: do not pick up a stray x.in
+        return run_minic(option_args(req) + extra + paths)
     finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def compile_source(source, **req):
+    return compile_files([{"name": "main.c", "source": source}], **req)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -319,7 +367,7 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path not in ("/api/compile", "/api/batch", "/api/kpi"):
             return self.send_json({"fatal": "unknown endpoint"}, 404)
         n = int(self.headers.get("Content-Length", 0))
-        if n > 200000:
+        if n > 400000:
             return self.send_json({"fatal": "Source file is too large (limit 200 KB)."}, 413)
         try:
             req = json.loads(self.rfile.read(n) or b"{}")
@@ -332,7 +380,11 @@ class Handler(SimpleHTTPRequestHandler):
             elif self.path == "/api/kpi":
                 res = run_minic(option_args(req) + ["--kpi", EXAMPLES], timeout=300)
             else:
-                res = compile_source(req.get("source", ""), **{k: v for k, v in req.items() if k != "source"})
+                opts = {k: v for k, v in req.items() if k not in ("source", "files")}
+                if isinstance(req.get("files"), list):
+                    res = compile_files(req["files"], **opts)
+                else:
+                    res = compile_source(req.get("source", ""), **opts)
         except Exception as e:  # report instead of dropping the connection
             res = {"fatal": "The server hit an unexpected error: %r. See the terminal window for details." % e}
             import traceback; traceback.print_exc()
