@@ -34,7 +34,7 @@ const char* FSREG[] = {"fs0", "fs1", "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "
 
 struct Interval { std::string name; int start, end; Cls cls; int reg = -1, slot = -1; };
 
-struct Pool {                       // float constants live in .data (RISC-V has no float immediates)
+struct Pool {                       // float constants live in .rodata (RISC-V has no float immediates)
     std::map<std::string, std::string> labels;
     std::vector<std::pair<std::string, double>> items;
     std::string get(double v) {
@@ -69,9 +69,10 @@ struct RV {
 
     // ---------------- types of IR names (int or float register class) ----------------
     Cls globalCls(const std::string& n) const {
-        for (auto& g : p.globals) if (g.first == n) return g.second.k == Opnd::FltC ? CF : CI;
-        return CI;
+        const GlobalVar* g = p.global(n);
+        return g && g->isFloat ? CF : CI;
     }
+    int globalWidth(const std::string& n) const { const GlobalVar* g = p.global(n); return g && g->size == 1 ? 1 : 4; }
     Cls clsOf(const Opnd& o) {
         if (o.k == Opnd::FltC) return CF;
         if (o.k == Opnd::IntC || o.k == Opnd::Str || o.k == Opnd::None) return CI;
@@ -81,7 +82,8 @@ struct RV {
     }
     Ty retOf(const std::string& fn) const {
         for (auto& g : p.funcs) if (g.name == fn) return g.ret;
-        return Ty::Int;   // printf
+        auto it = p.protos.find(fn);                    // declared here, defined in another file
+        return it != p.protos.end() ? it->second : Ty::Int;   // printf returns int
     }
     void inferTypes() {
         for (size_t i = 0; i < f.params.size(); i++) ty[f.params[i]] = (i < f.ptypes.size() && f.ptypes[i] == Ty::Float) ? CF : CI;
@@ -92,6 +94,7 @@ struct RV {
                 const std::string& op = in.op;
                 Cls c;
                 if (op == "add" || op == "sub" || op == "mul" || op == "div" || op == "mod" || op == "neg") c = in.isFloat ? CF : CI;
+                else if (op == "load") c = in.isFloat ? CF : CI;
                 else if (op == "i2f") c = CF;
                 else if (op == "copy") c = clsOf(in.a);
                 else if (op == "call") c = retOf(in.label) == Ty::Float ? CF : CI;
@@ -277,6 +280,15 @@ struct RV {
     void note(const std::string& s) { out.push_back("    # " + s); }
     std::string R(const Interval* iv) const { return iv->cls == CI ? SREG[iv->reg] : FSREG[iv->reg]; }
     std::string slotAddr(const Interval* iv) const { return std::to_string(-(8 + 4 * nsaved + 4 * iv->slot)) + "(s0)"; }
+    std::map<std::string, int> objAt;   // memory object -> its distance below s0
+    int objBytes = 0;
+    void layoutObjects() {
+        int o = 8 + 4 * nsaved + 4 * slots;
+        for (auto& ob : f.objs) { o += (ob.size + 3) / 4 * 4; objAt[ob.name] = o; }
+        objBytes = o - (8 + 4 * nsaved + 4 * slots);
+    }
+    std::string ld(int width, bool fl) const { return width == 1 ? "lb" : fl ? "flw" : "lw"; }
+    std::string st(int width, bool fl) const { return width == 1 ? "sb" : fl ? "fsw" : "sw"; }
     std::string lab(const std::string& l) const { return ".L" + f.name + "_" + l; }
 
     void loadFloatConst(double v, const std::string& reg) {
@@ -292,7 +304,7 @@ struct RV {
         if (o.k == Opnd::FltC) { loadFloatConst(o.fv, scratch); return scratch; }
         if (o.k == Opnd::Str) { ins("la", scratch + ", .str" + std::to_string(o.iv)); return scratch; }
         Cls c = clsOf(o);
-        if (o.global) { ins("la", "t2, " + o.name); ins(c == CF ? "flw" : "lw", scratch + ", 0(t2)"); return scratch; }
+        if (o.global) { ins("la", "t2, " + o.name); ins(ld(globalWidth(o.name), c == CF), scratch + ", 0(t2)"); return scratch; }
         auto it = where.find(o.name);
         if (it != where.end() && it->second->reg >= 0) return R(it->second);
         if (it != where.end()) { ins(c == CF ? "flw" : "lw", scratch + ", " + slotAddr(it->second)); spillLoads++; return scratch; }
@@ -309,7 +321,7 @@ struct RV {
     }
     void store(const Opnd& d, const std::string& reg) {
         Cls c = clsOf(d);
-        if (d.global) { ins("la", "t2, " + d.name); ins(c == CF ? "fsw" : "sw", reg + ", 0(t2)"); return; }
+        if (d.global) { ins("la", "t2, " + d.name); ins(st(globalWidth(d.name), c == CF), reg + ", 0(t2)"); return; }
         auto it = where.find(d.name);
         if (it != where.end() && it->second->reg < 0) { ins(c == CF ? "fsw" : "sw", reg + ", " + slotAddr(it->second)); spillStores++; }
     }
@@ -326,15 +338,27 @@ struct RV {
         inferTypes();
         allocate();
         std::vector<int> sS(usedS.begin(), usedS.end()), sF(usedF.begin(), usedF.end());
-        int frame = 8 + 4 * nsaved + 4 * slots;
+        layoutObjects();
+        int frame = 8 + 4 * nsaved + 4 * slots + objBytes;
         frame = (frame + 15) / 16 * 16;
+        bigFrame = frame > 2032;
         std::string fs = std::to_string(frame);
         out.push_back(f.name + ":");
-        note("prologue: frame of " + fs + " bytes (ra, s0, " + std::to_string(nsaved) + " saved registers, " + std::to_string(slots) + " spill slots)");
-        ins("addi", "sp, sp, -" + fs);
-        ins("sw", "ra, " + std::to_string(frame - 4) + "(sp)");
-        ins("sw", "s0, " + std::to_string(frame - 8) + "(sp)");
-        ins("addi", "s0, sp, " + fs);
+        note("prologue: frame of " + fs + " bytes (ra, s0, " + std::to_string(nsaved) + " saved registers, " + std::to_string(slots) + " spill slots" +
+             (objBytes ? ", " + std::to_string(objBytes) + " bytes of arrays / structs / addressed variables" : "") + ")");
+        if (!bigFrame) {
+            ins("addi", "sp, sp, -" + fs);
+            ins("sw", "ra, " + std::to_string(frame - 4) + "(sp)");
+            ins("sw", "s0, " + std::to_string(frame - 8) + "(sp)");
+            ins("addi", "s0, sp, " + fs);
+        } else {                                   // too big for a 12-bit immediate
+            ins("li", "t0, " + fs);
+            ins("sub", "sp, sp, t0");
+            ins("add", "t0, sp, t0");
+            ins("sw", "ra, -4(t0)");
+            ins("sw", "s0, -8(t0)");
+            ins("mv", "s0, t0");
+        }
         int k = 0;
         for (int r : sS) ins("sw", std::string(SREG[r]) + ", " + std::to_string(-(12 + 4 * k++)) + "(s0)");
         for (int r : sF) ins("fsw", std::string(FSREG[r]) + ", " + std::to_string(-(12 + 4 * k++)) + "(s0)");
@@ -368,14 +392,49 @@ struct RV {
         k = 0;
         for (int r : sS) ins("lw", std::string(SREG[r]) + ", " + std::to_string(-(12 + 4 * k++)) + "(s0)");
         for (int r : sF) ins("flw", std::string(FSREG[r]) + ", " + std::to_string(-(12 + 4 * k++)) + "(s0)");
-        ins("lw", "ra, " + std::to_string(frame - 4) + "(sp)");
-        ins("lw", "s0, " + std::to_string(frame - 8) + "(sp)");
-        ins("addi", "sp, sp, " + fs);
+        if (!bigFrame) {
+            ins("lw", "ra, " + std::to_string(frame - 4) + "(sp)");
+            ins("lw", "s0, " + std::to_string(frame - 8) + "(sp)");
+            ins("addi", "sp, sp, " + fs);
+        } else {
+            ins("lw", "ra, -4(s0)");
+            ins("mv", "t0, s0");
+            ins("lw", "s0, -8(t0)");
+            ins("mv", "sp, t0");
+        }
         ins("ret");
     }
 
+    bool bigFrame = false;
     void emit(const Instr& in) {
         const std::string& op = in.op;
+        if (op == "addr") {
+            std::string d = dstReg(in.dst);
+            if (in.a.global) ins("la", d + ", " + in.a.name);
+            else {
+                int o = objAt.count(in.a.name) ? objAt[in.a.name] : 0;
+                if (small(-o)) ins("addi", d + ", s0, " + std::to_string(-o));
+                else { ins("li", "t2, " + std::to_string(-o)); ins("add", d + ", s0, t2"); }
+            }
+            store(in.dst, d);
+            return;
+        }
+        if (op == "load") {
+            std::string a = src(in.a, "t1");
+            std::string d = dstReg(in.dst);
+            ins(ld(in.width, in.isFloat), d + ", 0(" + a + ")");
+            store(in.dst, d);
+            return;
+        }
+        if (op == "store") {
+            std::string a = src(in.a, "t1");
+            Opnd v = in.b;
+            if (in.isFloat && v.k == Opnd::IntC) v = Opnd::fc((double)v.iv);
+            if (!in.isFloat && v.k == Opnd::FltC) v = Opnd::ic((long long)v.fv);
+            std::string r = src(v, in.isFloat ? "ft1" : "t0");
+            ins(st(in.width, in.isFloat), r + ", 0(" + a + ")");
+            return;
+        }
         if (op == "copy") {
             Cls c = clsOf(in.dst);
             std::string d = dstReg(in.dst);
@@ -385,10 +444,11 @@ struct RV {
             } else if (in.a.k == Opnd::Str) ins("la", d + ", .str" + std::to_string(in.a.iv));
             else moveTo(d, src(in.a, c == CF ? "ft1" : "t1"), c);
             store(in.dst, d);
-        } else if (op == "neg" || op == "not" || op == "i2f" || op == "f2i") {
+        } else if (op == "neg" || op == "not" || op == "bnot" || op == "i2f" || op == "f2i") {
             Cls ca = clsOf(in.a);
             std::string s = src(in.a, ca == CF ? "ft1" : "t1"), d = dstReg(in.dst);
             if (op == "neg") ins(ca == CF ? "fneg.s" : "neg", d + ", " + s);
+            else if (op == "bnot") ins("not", d + ", " + s);
             else if (op == "not") {
                 if (ca == CF) { ins("fmv.w.x", "ft0, zero"); ins("feq.s", d + ", " + s + ", ft0"); }
                 else ins("seqz", d + ", " + s);
@@ -405,7 +465,7 @@ struct RV {
         else if (op == "call") {
             // ilp32f: integer args in a0-a7, float args in fa0-fa7 (printf: all in a0-a7),
             // anything beyond that goes on the stack at 0(sp), 4(sp), ...
-            bool variadic = in.label == "printf";
+            bool variadic = in.label == "printf" || in.label == "scanf";
             int ni = 0, nf = 0;
             std::vector<std::pair<Opnd, std::string>> regArgs;
             std::vector<Opnd> stackArgs;
@@ -482,6 +542,8 @@ struct RV {
             if (op == "add" && small(v)) { ins("addi", d + ", " + a + ", " + std::to_string(v)); store(in.dst, d); return; }
             if (op == "sub" && small(-v)) { ins("addi", d + ", " + a + ", " + std::to_string(-v)); store(in.dst, d); return; }
             if (op == "lt" && small(v)) { ins("slti", d + ", " + a + ", " + std::to_string(v)); store(in.dst, d); return; }
+            if ((op == "and" || op == "or" || op == "xor") && small(v)) { ins(op + "i", d + ", " + a + ", " + std::to_string(v)); store(in.dst, d); return; }
+            if ((op == "shl" || op == "shr") && v >= 0 && v < 32) { ins(op == "shl" ? "slli" : "srai", d + ", " + a + ", " + std::to_string(v)); store(in.dst, d); return; }
         }
         std::string b = src(in.b, "t1");
         if (op == "add") ins("add", d + ", " + a + ", " + b);
@@ -489,6 +551,11 @@ struct RV {
         else if (op == "mul") ins("mul", d + ", " + a + ", " + b);
         else if (op == "div") ins("div", d + ", " + a + ", " + b);
         else if (op == "mod") ins("rem", d + ", " + a + ", " + b);
+        else if (op == "and") ins("and", d + ", " + a + ", " + b);
+        else if (op == "or") ins("or", d + ", " + a + ", " + b);
+        else if (op == "xor") ins("xor", d + ", " + a + ", " + b);
+        else if (op == "shl") ins("sll", d + ", " + a + ", " + b);
+        else if (op == "shr") ins("sra", d + ", " + a + ", " + b);
         else if (op == "lt") ins("slt", d + ", " + a + ", " + b);
         else if (op == "gt") ins("slt", d + ", " + b + ", " + a);
         else if (op == "le") { ins("slt", d + ", " + b + ", " + a); ins("xori", d + ", " + d + ", 1"); }
@@ -537,18 +604,38 @@ J generateRiscv(const IRProgram& p, int K, std::string& text, bool graphColourin
     std::ostringstream all;
     all << "# RISC-V assembly (RV32IMF, ilp32f calling convention) generated by minic\n";
     all << "# K = " << K << " allocatable registers per class (s1-s" << std::min(K, 11) << ", fs0-fs" << std::min(K, 12) - 1 << ")\n";
-    all << "# printf is a runtime routine supplied by the simulator: format in a0, then the\n";
-    all << "# arguments in a1-a7 and then on the stack (floats passed as their bit pattern)\n\n";
-    all << "    .data\n";
-    for (auto& g : p.globals) {
-        if (g.second.k == Opnd::FltC) { char b[64]; snprintf(b, sizeof b, "%.9g", g.second.fv); all << g.first << ":\n    .float " << b << "\n"; }
-        else all << g.first << ":\n    .word " << (int)g.second.iv << "\n";
+    all << "# .globl makes a name visible to the linker; calls to functions of other files\n";
+    all << "# (and printf, which is in libc.a) are left for the linker to resolve\n";
+    if (!p.globals.empty()) {
+        all << "\n    .data\n";
+        for (auto& g : p.globals) {
+            if (!g.isStatic) all << "    .globl  " << g.name << "\n";
+            if (g.align >= 4) all << "    .align  2\n";
+            all << g.name << ":" << (g.type.empty() ? "" : "                    # " + g.type) << "\n";
+            if (g.items.empty() && g.scalar) { all << (g.size == 1 ? "    .byte 0\n" : g.isFloat ? "    .float 0\n" : "    .word 0\n"); continue; }
+            std::vector<InitItem> items = g.items;
+            std::sort(items.begin(), items.end(), [](const InitItem& a, const InitItem& b) { return a.off < b.off; });
+            int at = 0;
+            for (auto& it : items) {
+                if (it.off < at) continue;
+                if (it.off > at) all << "    .zero " << (it.off - at) << "\n";
+                if (it.width == 1) all << "    .byte " << (int)(signed char)it.iv << "\n";
+                else if (it.kind == 'f') { char b[64]; snprintf(b, sizeof b, "%.9g", it.fv); all << "    .float " << b << "\n"; }
+                else if (it.kind == 's') all << "    .word " << it.sym << "\n";
+                else all << "    .word " << (int)it.iv << "\n";
+                at = it.off + it.width;
+            }
+            if (g.size > at) all << "    .zero " << (g.size - at) << "\n";
+        }
     }
-    for (size_t i = 0; i < p.strings.size(); i++) all << ".str" << i << ":\n    .string " << quote(p.strings[i]) << "\n";
-    for (auto& c : pool.items) { char b[64]; snprintf(b, sizeof b, "%.9g", c.second); all << c.first << ":\n    .float " << b << "\n"; }
-    all << "\n    .text\n    .globl _start\n";
-    all << "_start:\n    # program entry: call main, then exit with its return value\n";
-    all << "    call    main\n    li      a7, 93\n    ecall\n\n";
+    if (!p.strings.empty() || !pool.items.empty()) {
+        all << "\n    .section .rodata\n";
+        for (size_t i = 0; i < p.strings.size(); i++) all << ".str" << i << ":\n    .string " << quote(p.strings[i]) << "\n";
+        for (auto& c : pool.items) { char b[64]; snprintf(b, sizeof b, "%.9g", c.second); all << c.first << ":\n    .float " << b << "\n"; }
+    }
+    all << "\n    .text\n";
+    for (auto& f : p.funcs) all << "    .globl  " << f.name << "\n";
+    all << "\n";
     for (auto& l : body) all << l << "\n";
     text = all.str();
     J o = J::obj();

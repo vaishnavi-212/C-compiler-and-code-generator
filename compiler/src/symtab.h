@@ -15,16 +15,23 @@
 #include "ast.h"
 
 struct Symbol {
-    std::string name, kind;          // kind: variable / parameter / function
-    Ty type = Ty::Unknown;           // variable type or function return type
-    std::vector<Ty> params;          // functions only
+    std::string name, kind;          // kind: variable / parameter / function / typedef / enum constant
+    Ty type = Ty::Unknown;           // value class (int / float / char; pointers are int)
+    CType ct;                        // the full C type (variable type, or the return type of a function)
+    std::vector<Ty> params;          // functions only: parameter classes
+    std::vector<CType> pct;          // functions only: parameter types
+    bool variadic = false;           // printf(const char *fmt, ...)
     int line = 0, col = 0;
     int level = 0;                   // 0 = global, 1 = function, 2+ = blocks
     std::string scope;               // global, main, main/block1 ...
     int uses = 0;
     bool defined = false, builtin = false;
+    bool addrTaken = false;          // &x appears: x must live in memory, not in a register
+    bool isStatic = false, isExtern = false, hasInit = false;
+    long long cval = 0;              // enum constants
     std::string irName;              // unique name used by the IR
     int bucket = -1;                 // which hash bucket it landed in (shown in the UI)
+    bool inMemory() const { return ct.isArray() || ct.isStruct() || addrTaken; }
 };
 
 class HashTable {
