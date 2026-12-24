@@ -1,17 +1,21 @@
 // ============================================================================
-// hand_lexer.cpp - PHASE 1 (hand-written mode): LEXICAL ANALYSIS
+// hand_lexer.cpp - FRONT END, PHASE 1 (hand-written mode): LEXICAL ANALYSIS
 // ----------------------------------------------------------------------------
 // A hand-coded DFA. Each readX() function is one family of DFA states and the
 // switch on the current character is the transition function.
 //   * peek(k) looks ahead without consuming, advance() consumes one character;
 //     '\0' is the end-of-input sentinel, so nothing reads out of bounds
-//   * maximal munch: for '<' we check peek(1) == '=' before emitting LESS
+//   * maximal munch: '<' then '<' then '=' is ONE token '<<=' (readOperator)
 //   * words: read the whole word first, then ask the reserved-word HASH TABLE
 //     (keywords.h) whether it is a keyword - so "integer" is one identifier
+//   * numbers: decimal, octal (017), hexadecimal (0x1F), suffixes u/l,
+//     floats with a fraction and/or an exponent (1.5, .5, 2e10, 3.0f)
 //   * tokens are stored in DynamicArray<Token>: amortised O(1) pushBack
 // Time O(n): the position only moves forward, one character at a time.
 // ============================================================================
 #include <cctype>
+#include <cstdlib>
+#include <cstring>
 #include "front.h"
 #include "hand_front.h"
 #include "keywords.h"
@@ -20,8 +24,21 @@ const char* tokenTypeName(TokenType t) {
     static const char* names[] = {"KEYWORD", "IDENTIFIER", "INTEGER", "FLOAT_NUMBER", "CHARACTER", "STRING",
         "PLUS", "MINUS", "STAR", "SLASH", "PERCENT", "ASSIGN", "EQUAL", "NOT_EQUAL", "LESS", "LESS_EQUAL",
         "GREATER", "GREATER_EQUAL", "AND", "OR", "NOT", "INCREMENT", "DECREMENT",
-        "LPAREN", "RPAREN", "LBRACE", "RBRACE", "SEMICOLON", "COMMA", "PREPROCESSOR", "UNKNOWN", "END_OF_FILE"};
+        "AMP", "PIPE", "CARET", "TILDE", "SHL", "SHR", "QUESTION", "COLON", "DOT", "ARROW", "ELLIPSIS",
+        "ADD_ASSIGN", "SUB_ASSIGN", "MUL_ASSIGN", "DIV_ASSIGN", "MOD_ASSIGN", "AND_ASSIGN", "OR_ASSIGN", "XOR_ASSIGN", "SHL_ASSIGN", "SHR_ASSIGN",
+        "LPAREN", "RPAREN", "LBRACE", "RBRACE", "LBRACKET", "RBRACKET", "SEMICOLON", "COMMA", "PREPROCESSOR", "UNKNOWN", "END_OF_FILE"};
     return names[(int)t];
+}
+
+// decoded value of an integer literal ("0x1F" -> "31", "017" -> "15", "10u" -> "10")
+std::string intLiteralValue(const std::string& lexeme, std::string& err) {
+    std::string d = lexeme;
+    while (!d.empty() && strchr("uUlL", d.back())) d.pop_back();
+    if (d.size() > 1 && d[0] == '0' && d[1] != 'x' && d[1] != 'X')
+        for (char c : d) if (c == '8' || c == '9') { err = "invalid digit '" + std::string(1, c) + "' in octal constant '" + lexeme + "'"; return "0"; }
+    unsigned long long v = strtoull(d.c_str(), nullptr, 0);
+    if (v > 0xffffffffULL) err = "integer constant '" + lexeme + "' is too large for 32 bits";
+    return std::to_string(v);
 }
 
 namespace {
@@ -40,7 +57,7 @@ public:
             startLine = line; startCol = col; startPos = position;
             if (c == '#' && atLineStart()) { readDirective(); continue; }
             if (isalpha((unsigned char)c) || c == '_') { readIdentifier(); continue; }
-            if (isdigit((unsigned char)c)) { readNumber(); continue; }
+            if (isdigit((unsigned char)c) || (c == '.' && isdigit((unsigned char)peek(1)))) { readNumber(); continue; }
             if (c == '"') { readString(); continue; }
             if (c == '\'') { readCharacter(); continue; }
             readOperator();
@@ -95,7 +112,7 @@ private:
     }
     //@end
     //@scan readDirective
-    void readDirective() {                               // #include ... is recorded, not compiled
+    void readDirective() {                               // already handled by the preprocessor: recorded, not parsed
         while (peek() != '\n' && peek() != '\0') advance();
         addToken(TokenType::PREPROCESSOR, source.substr(startPos, position - startPos));
     }
@@ -116,18 +133,39 @@ private:
     void readNumber() {
         std::string number;
         bool isFloat = false;
-        while (isdigit((unsigned char)peek())) number += advance();
-        if (peek() == '.' && isdigit((unsigned char)peek(1))) {   // two-character lookahead
-            isFloat = true;
-            number += advance();
+        if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X') && isxdigit((unsigned char)peek(2))) {     // hexadecimal
+            number += advance(); number += advance();
+            while (isxdigit((unsigned char)peek())) number += advance();
+        } else {
             while (isdigit((unsigned char)peek())) number += advance();
+            if (peek() == '.') {                                         // fraction (1.5  1.  .5)
+                isFloat = true;
+                number += advance();
+                while (isdigit((unsigned char)peek())) number += advance();
+            }
+            if ((peek() == 'e' || peek() == 'E') &&
+                (isdigit((unsigned char)peek(1)) || ((peek(1) == '+' || peek(1) == '-') && isdigit((unsigned char)peek(2))))) {   // exponent
+                isFloat = true;
+                number += advance();
+                if (peek() == '+' || peek() == '-') number += advance();
+                while (isdigit((unsigned char)peek())) number += advance();
+            }
         }
-        if (isalpha((unsigned char)peek()) || peek() == '_') {     // 12abc: a number cannot run into letters
-            while (isalnum((unsigned char)peek()) || peek() == '_') number += advance();
-            error("invalid suffix on number '" + number + "'");
+        std::string value = number;
+        if (isFloat) { if (strchr("fFlL", peek())) advance(); }          // 3.0f
+        else while (strchr("uUlL", peek()) && peek()) advance();           // 10u  10UL
+        if (isalnum((unsigned char)peek()) || peek() == '_') {           // 12abc: a number cannot run into letters
+            std::string bad = source.substr(startPos, position - startPos);
+            while (isalnum((unsigned char)peek()) || peek() == '_') bad += advance();
+            error("invalid suffix on number '" + bad + "'");
             return;
         }
-        addToken(isFloat ? TokenType::FLOAT_NUMBER : TokenType::INTEGER, number);
+        if (!isFloat) {
+            std::string err;
+            value = intLiteralValue(source.substr(startPos, position - startPos), err);
+            if (!err.empty()) { error(err); return; }
+        }
+        addToken(isFloat ? TokenType::FLOAT_NUMBER : TokenType::INTEGER, value);
     }
     //@end
     //@scan escape
@@ -136,9 +174,23 @@ private:
         switch (c) {
             case 'n': return '\n';
             case 't': return '\t';
-            case '0': return '\0';
             case 'r': return '\r';
-            default: return c;                           // \\ \' \" and anything else
+            case 'a': return '\a';
+            case 'b': return '\b';
+            case 'f': return '\f';
+            case 'v': return '\v';
+            case 'x': {                                  // \x41
+                int v = 0, n = 0;
+                while (isxdigit((unsigned char)peek()) && n < 2) { char h = advance(); v = v * 16 + (isdigit((unsigned char)h) ? h - '0' : (tolower(h) - 'a' + 10)); n++; }
+                return (char)v;
+            }
+            default:
+                if (c >= '0' && c <= '7') {              // \0  \101  (octal)
+                    int v = c - '0', n = 1;
+                    while (peek() >= '0' && peek() <= '7' && n < 3) { v = v * 8 + (advance() - '0'); n++; }
+                    return (char)v;
+                }
+                return c;                                // \\ \' \" \? and anything else
         }
     }
     //@end
@@ -163,47 +215,36 @@ private:
             if (peek() == '\\') { advance(); value += escape(); } else value += advance();
         }
         advance();
-        if (value.size() != 1) { error("multi-character character constant '" + value + "'"); return; }
+        if (value.size() != 1) { error(value.empty() ? "empty character constant ''" : "multi-character character constant '" + value + "'"); return; }
         addToken(TokenType::CHARACTER, value);
     }
     //@end
-    //@scan two
-    void two(char next, TokenType yes, const char* ys, TokenType no, const char* ns) {   // maximal munch
-        advance();
-        if (peek() == next) { advance(); addToken(yes, ys); } else addToken(no, ns);
-    }
-    //@end
     //@scan readOperator
+    // Maximal munch: try the longest operator first (3 characters, then 2, then 1).
     void readOperator() {
-        char c = peek();
-        switch (c) {
-            case '+': two('+', TokenType::INCREMENT, "++", TokenType::PLUS, "+"); break;
-            case '-': two('-', TokenType::DECREMENT, "--", TokenType::MINUS, "-"); break;
-            case '=': two('=', TokenType::EQUAL, "==", TokenType::ASSIGN, "="); break;
-            case '!': two('=', TokenType::NOT_EQUAL, "!=", TokenType::NOT, "!"); break;
-            case '<': two('=', TokenType::LESS_EQUAL, "<=", TokenType::LESS, "<"); break;
-            case '>': two('=', TokenType::GREATER_EQUAL, ">=", TokenType::GREATER, ">"); break;
-            case '&':
-                advance();
-                if (peek() == '&') { advance(); addToken(TokenType::AND, "&&"); } else error("invalid character '&' (did you mean '&&'?)");
-                break;
-            case '|':
-                advance();
-                if (peek() == '|') { advance(); addToken(TokenType::OR, "||"); } else error("invalid character '|' (did you mean '||'?)");
-                break;
-            case '*': advance(); addToken(TokenType::STAR, "*"); break;
-            case '/': advance(); addToken(TokenType::SLASH, "/"); break;
-            case '%': advance(); addToken(TokenType::PERCENT, "%"); break;
-            case '(': advance(); addToken(TokenType::LPAREN, "("); break;
-            case ')': advance(); addToken(TokenType::RPAREN, ")"); break;
-            case '{': advance(); addToken(TokenType::LBRACE, "{"); break;
-            case '}': advance(); addToken(TokenType::RBRACE, "}"); break;
-            case ';': advance(); addToken(TokenType::SEMICOLON, ";"); break;
-            case ',': advance(); addToken(TokenType::COMMA, ","); break;
-            default:
-                advance();
-                error(std::string("invalid character '") + c + "'");
+        struct Op { const char* s; TokenType t; };
+        static const Op ops[] = {
+            {"<<=", TokenType::SHL_ASSIGN}, {">>=", TokenType::SHR_ASSIGN}, {"...", TokenType::ELLIPSIS},
+            {"++", TokenType::INCREMENT}, {"--", TokenType::DECREMENT}, {"==", TokenType::EQUAL}, {"!=", TokenType::NOT_EQUAL},
+            {"<=", TokenType::LESS_EQUAL}, {">=", TokenType::GREATER_EQUAL}, {"&&", TokenType::AND}, {"||", TokenType::OR},
+            {"<<", TokenType::SHL}, {">>", TokenType::SHR}, {"->", TokenType::ARROW},
+            {"+=", TokenType::ADD_ASSIGN}, {"-=", TokenType::SUB_ASSIGN}, {"*=", TokenType::MUL_ASSIGN}, {"/=", TokenType::DIV_ASSIGN},
+            {"%=", TokenType::MOD_ASSIGN}, {"&=", TokenType::AND_ASSIGN}, {"|=", TokenType::OR_ASSIGN}, {"^=", TokenType::XOR_ASSIGN},
+            {"+", TokenType::PLUS}, {"-", TokenType::MINUS}, {"*", TokenType::STAR}, {"/", TokenType::SLASH}, {"%", TokenType::PERCENT},
+            {"=", TokenType::ASSIGN}, {"<", TokenType::LESS}, {">", TokenType::GREATER}, {"!", TokenType::NOT},
+            {"&", TokenType::AMP}, {"|", TokenType::PIPE}, {"^", TokenType::CARET}, {"~", TokenType::TILDE},
+            {"?", TokenType::QUESTION}, {":", TokenType::COLON}, {".", TokenType::DOT},
+            {"(", TokenType::LPAREN}, {")", TokenType::RPAREN}, {"{", TokenType::LBRACE}, {"}", TokenType::RBRACE},
+            {"[", TokenType::LBRACKET}, {"]", TokenType::RBRACKET}, {";", TokenType::SEMICOLON}, {",", TokenType::COMMA}};
+        for (auto& o : ops) {
+            int n = (int)strlen(o.s), k = 0;
+            while (k < n && peek(k) == o.s[k]) k++;
+            if (k == n) { for (int i = 0; i < n; i++) advance(); addToken(o.t, o.s); return; }
         }
+        char c = advance();
+        if (c == '@' || c == '$' || c == '`' || c == '\\') error(std::string("invalid character '") + c + "' in program");
+        else if ((unsigned char)c >= 0x80) error("invalid character (non-ASCII byte) in program");
+        else error(std::string("invalid character '") + c + "'");
     }
     //@end
 };

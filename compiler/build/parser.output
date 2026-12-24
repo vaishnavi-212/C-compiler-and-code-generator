@@ -1,0 +1,5361 @@
+Grammar
+
+    0 $accept: program $end
+
+    1 program: ext_list
+
+    2 ext_list: %empty
+    3         | ext_list ext
+
+    4 ext: type_spec ';'
+    5    | type_spec declarator '(' params ')' block
+    6    | type_spec declarator '(' params ')' ';'
+    7    | type_spec init_declarators ';'
+    8    | error ';'
+    9    | error '}'
+
+   10 type_spec: decl_specs
+
+   11 decl_specs: spec
+   12           | decl_specs spec
+
+   13 spec: storage
+   14     | qualifier
+   15     | base_type
+   16     | struct_spec
+   17     | enum_spec
+   18     | TYPE_NAME
+
+   19 storage: TYPEDEF
+   20        | EXTERN
+   21        | STATIC
+   22        | AUTO
+   23        | REGISTER
+
+   24 qualifier: CONST
+   25          | VOLATILE
+   26          | INLINE
+
+   27 base_type: VOID
+   28          | CHAR
+   29          | SHORT
+   30          | INT
+   31          | LONG
+   32          | FLOAT
+   33          | DOUBLE
+   34          | SIGNED
+   35          | UNSIGNED
+
+   36 struct_spec: su_kw ID
+   37            | su_kw ID '{' member_list '}'
+   38            | su_kw '{' member_list '}'
+
+   39 su_kw: STRUCT
+   40      | UNION
+
+   41 member_list: %empty
+   42            | member_list member
+
+   43 member: type_spec member_declarators ';'
+
+   44 member_declarators: declarator dims
+   45                   | member_declarators ',' declarator dims
+
+   46 enum_spec: ENUM ID
+   47          | ENUM ID '{' enum_list opt_comma '}'
+   48          | ENUM '{' enum_list opt_comma '}'
+
+   49 enum_list: enumerator
+   50          | enum_list ',' enumerator
+
+   51 opt_comma: %empty
+   52          | ','
+
+   53 enumerator: ID
+   54           | ID '=' cond_expr
+
+   55 declarator: ID
+   56           | '*' ptr_quals declarator
+
+   57 ptr_quals: %empty
+   58          | ptr_quals CONST
+   59          | ptr_quals VOLATILE
+
+   60 dims: %empty
+   61     | dims '[' dim_size ']'
+
+   62 dim_size: %empty
+   63         | cond_expr
+
+   64 init_declarators: init_declarator
+   65                 | init_declarators ',' init_declarator
+
+   66 init_declarator: declarator dims init_opt
+
+   67 init_opt: %empty
+   68         | '=' initializer
+
+   69 initializer: assign_expr
+   70            | '{' init_items '}'
+
+   71 init_items: %empty
+   72           | init_item_list
+   73           | init_item_list ','
+
+   74 init_item_list: initializer
+   75               | init_item_list ',' initializer
+
+   76 params: %empty
+   77       | param_list
+   78       | param_list ',' ELLIPSIS
+
+   79 param_list: param
+   80           | param_list ',' param
+
+   81 param: type_spec param_decl
+
+   82 param_decl: dims
+   83           | ID dims
+   84           | '*' ptr_quals param_decl
+
+   85 block: '{' item_list '}'
+
+   86 item_list: %empty
+   87          | item_list item
+
+   88 item: local_decl
+   89     | stmt
+
+   90 local_decl: type_spec ';'
+   91           | type_spec init_declarators ';'
+   92           | type_spec declarator '(' params ')' ';'
+
+   93 stmt: block
+   94     | ';'
+   95     | expr ';'
+   96     | IF '(' expr ')' stmt
+   97     | IF '(' expr ')' stmt ELSE stmt
+   98     | WHILE '(' expr ')' stmt
+   99     | DO stmt WHILE '(' expr ')' ';'
+  100     | FOR '(' for_init opt_expr ';' opt_expr ')' stmt
+  101     | SWITCH '(' expr ')' stmt
+  102     | CASE cond_expr ':' stmt
+  103     | DEFAULT ':' stmt
+  104     | RETURN opt_expr ';'
+  105     | BREAK ';'
+  106     | CONTINUE ';'
+  107     | GOTO ID ';'
+  108     | ID ':' stmt
+  109     | error ';'
+
+  110 for_init: local_decl
+  111         | expr ';'
+  112         | ';'
+
+  113 opt_expr: %empty
+  114         | expr
+
+  115 expr: assign_expr
+  116     | expr ',' assign_expr
+
+  117 assign_expr: cond_expr
+  118            | cond_expr assign_op assign_expr
+
+  119 assign_op: '='
+  120          | ADD_ASSIGN
+  121          | SUB_ASSIGN
+  122          | MUL_ASSIGN
+  123          | DIV_ASSIGN
+  124          | MOD_ASSIGN
+  125          | AND_ASSIGN
+  126          | OR_ASSIGN
+  127          | XOR_ASSIGN
+  128          | SHL_ASSIGN
+  129          | SHR_ASSIGN
+
+  130 cond_expr: lor_expr
+  131          | lor_expr '?' expr ':' cond_expr
+
+  132 lor_expr: land_expr
+  133         | lor_expr OR land_expr
+
+  134 land_expr: bor_expr
+  135          | land_expr AND bor_expr
+
+  136 bor_expr: bxor_expr
+  137         | bor_expr '|' bxor_expr
+
+  138 bxor_expr: band_expr
+  139          | bxor_expr '^' band_expr
+
+  140 band_expr: eq_expr
+  141          | band_expr '&' eq_expr
+
+  142 eq_expr: rel_expr
+  143        | eq_expr EQ rel_expr
+  144        | eq_expr NE rel_expr
+
+  145 rel_expr: shift_expr
+  146         | rel_expr '<' shift_expr
+  147         | rel_expr '>' shift_expr
+  148         | rel_expr LE shift_expr
+  149         | rel_expr GE shift_expr
+
+  150 shift_expr: add_expr
+  151           | shift_expr SHL add_expr
+  152           | shift_expr SHR add_expr
+
+  153 add_expr: mul_expr
+  154         | add_expr '+' mul_expr
+  155         | add_expr '-' mul_expr
+
+  156 mul_expr: cast_expr
+  157         | mul_expr '*' cast_expr
+  158         | mul_expr '/' cast_expr
+  159         | mul_expr '%' cast_expr
+
+  160 cast_expr: unary_expr
+  161          | '(' type_name ')' cast_expr
+
+  162 unary_expr: postfix_expr
+  163           | INC unary_expr
+  164           | DEC unary_expr
+  165           | unary_op cast_expr
+  166           | SIZEOF unary_expr
+  167           | SIZEOF '(' type_name ')'
+
+  168 unary_op: '-'
+  169         | '+'
+  170         | '!'
+  171         | '~'
+  172         | '*'
+  173         | '&'
+
+  174 type_name: type_spec abs_ptr
+
+  175 abs_ptr: %empty
+  176        | abs_ptr '*'
+
+  177 postfix_expr: primary
+  178             | postfix_expr '[' expr ']'
+  179             | postfix_expr '(' args ')'
+  180             | postfix_expr '.' ID
+  181             | postfix_expr ARROW ID
+  182             | postfix_expr INC
+  183             | postfix_expr DEC
+
+  184 primary: ID
+  185        | INTLIT
+  186        | FLOATLIT
+  187        | CHARLIT
+  188        | str_list
+  189        | '(' expr ')'
+
+  190 str_list: STRLIT
+  191         | str_list STRLIT
+
+  192 args: %empty
+  193     | arg_list
+
+  194 arg_list: assign_expr
+  195         | arg_list ',' assign_expr
+
+
+Terminals, with rules where they appear
+
+    $end (0) 0
+    '!' (33) 170
+    '%' (37) 159
+    '&' (38) 141 173
+    '(' (40) 5 6 92 96 97 98 99 100 101 161 167 179 189
+    ')' (41) 5 6 92 96 97 98 99 100 101 161 167 179 189
+    '*' (42) 56 84 157 172 176
+    '+' (43) 154 169
+    ',' (44) 45 50 52 65 73 75 78 80 116 195
+    '-' (45) 155 168
+    '.' (46) 180
+    '/' (47) 158
+    ':' (58) 102 103 108 131
+    ';' (59) 4 6 7 8 43 90 91 92 94 95 99 100 104 105 106 107 109 111 112
+    '<' (60) 146
+    '=' (61) 54 68 119
+    '>' (62) 147
+    '?' (63) 131
+    '[' (91) 61 178
+    ']' (93) 61 178
+    '^' (94) 139
+    '{' (123) 37 38 47 48 70 85
+    '|' (124) 137
+    '}' (125) 9 37 38 47 48 70 85
+    '~' (126) 171
+    error (256) 8 9 109
+    AUTO (258) 22
+    BREAK (259) 105
+    CASE (260) 102
+    CHAR (261) 28
+    CONST (262) 24 58
+    CONTINUE (263) 106
+    DEFAULT (264) 103
+    DO (265) 99
+    DOUBLE (266) 33
+    ELSE (267) 97
+    ENUM (268) 46 47 48
+    EXTERN (269) 20
+    FLOAT (270) 32
+    FOR (271) 100
+    GOTO (272) 107
+    IF (273) 96 97
+    INLINE (274) 26
+    INT (275) 30
+    LONG (276) 31
+    REGISTER (277) 23
+    RETURN (278) 104
+    SHORT (279) 29
+    SIGNED (280) 34
+    SIZEOF (281) 166 167
+    STATIC (282) 21
+    STRUCT (283) 39
+    SWITCH (284) 101
+    TYPEDEF (285) 19
+    UNION (286) 40
+    UNSIGNED (287) 35
+    VOID (288) 27
+    VOLATILE (289) 25 59
+    WHILE (290) 98 99
+    ID (291) 36 37 46 47 53 54 55 83 107 108 180 181 184
+    TYPE_NAME (292) 18
+    INTLIT (293) 185
+    FLOATLIT (294) 186
+    CHARLIT (295) 187
+    STRLIT (296) 190 191
+    INC (297) 163 182
+    DEC (298) 164 183
+    EQ (299) 143
+    NE (300) 144
+    LE (301) 148
+    GE (302) 149
+    AND (303) 135
+    OR (304) 133
+    SHL (305) 151
+    SHR (306) 152
+    ARROW (307) 181
+    ELLIPSIS (308) 78
+    ADD_ASSIGN (309) 120
+    SUB_ASSIGN (310) 121
+    MUL_ASSIGN (311) 122
+    DIV_ASSIGN (312) 123
+    MOD_ASSIGN (313) 124
+    AND_ASSIGN (314) 125
+    OR_ASSIGN (315) 126
+    XOR_ASSIGN (316) 127
+    SHL_ASSIGN (317) 128
+    SHR_ASSIGN (318) 129
+    LOWER_THAN_ELSE (319)
+
+
+Nonterminals, with rules where they appear
+
+    $accept (89)
+        on left: 0
+    program (90)
+        on left: 1
+        on right: 0
+    ext_list (91)
+        on left: 2 3
+        on right: 1 3
+    ext (92)
+        on left: 4 5 6 7 8 9
+        on right: 3
+    type_spec (93)
+        on left: 10
+        on right: 4 5 6 7 43 81 90 91 92 174
+    decl_specs (94)
+        on left: 11 12
+        on right: 10 12
+    spec (95)
+        on left: 13 14 15 16 17 18
+        on right: 11 12
+    storage (96)
+        on left: 19 20 21 22 23
+        on right: 13
+    qualifier (97)
+        on left: 24 25 26
+        on right: 14
+    base_type (98)
+        on left: 27 28 29 30 31 32 33 34 35
+        on right: 15
+    struct_spec (99)
+        on left: 36 37 38
+        on right: 16
+    su_kw (100)
+        on left: 39 40
+        on right: 36 37 38
+    member_list (101)
+        on left: 41 42
+        on right: 37 38 42
+    member (102)
+        on left: 43
+        on right: 42
+    member_declarators (103)
+        on left: 44 45
+        on right: 43 45
+    enum_spec (104)
+        on left: 46 47 48
+        on right: 17
+    enum_list (105)
+        on left: 49 50
+        on right: 47 48 50
+    opt_comma (106)
+        on left: 51 52
+        on right: 47 48
+    enumerator (107)
+        on left: 53 54
+        on right: 49 50
+    declarator (108)
+        on left: 55 56
+        on right: 5 6 44 45 56 66 92
+    ptr_quals (109)
+        on left: 57 58 59
+        on right: 56 58 59 84
+    dims (110)
+        on left: 60 61
+        on right: 44 45 61 66 82 83
+    dim_size (111)
+        on left: 62 63
+        on right: 61
+    init_declarators (112)
+        on left: 64 65
+        on right: 7 65 91
+    init_declarator (113)
+        on left: 66
+        on right: 64 65
+    init_opt (114)
+        on left: 67 68
+        on right: 66
+    initializer (115)
+        on left: 69 70
+        on right: 68 74 75
+    init_items (116)
+        on left: 71 72 73
+        on right: 70
+    init_item_list (117)
+        on left: 74 75
+        on right: 72 73 75
+    params (118)
+        on left: 76 77 78
+        on right: 5 6 92
+    param_list (119)
+        on left: 79 80
+        on right: 77 78 80
+    param (120)
+        on left: 81
+        on right: 79 80
+    param_decl (121)
+        on left: 82 83 84
+        on right: 81 84
+    block (122)
+        on left: 85
+        on right: 5 93
+    item_list (123)
+        on left: 86 87
+        on right: 85 87
+    item (124)
+        on left: 88 89
+        on right: 87
+    local_decl (125)
+        on left: 90 91 92
+        on right: 88 110
+    stmt (126)
+        on left: 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109
+        on right: 89 96 97 98 99 100 101 102 103 108
+    for_init (127)
+        on left: 110 111 112
+        on right: 100
+    opt_expr (128)
+        on left: 113 114
+        on right: 100 104
+    expr (129)
+        on left: 115 116
+        on right: 95 96 97 98 99 101 111 114 116 131 178 189
+    assign_expr (130)
+        on left: 117 118
+        on right: 69 115 116 118 194 195
+    assign_op (131)
+        on left: 119 120 121 122 123 124 125 126 127 128 129
+        on right: 118
+    cond_expr (132)
+        on left: 130 131
+        on right: 54 63 102 117 118 131
+    lor_expr (133)
+        on left: 132 133
+        on right: 130 131 133
+    land_expr (134)
+        on left: 134 135
+        on right: 132 133 135
+    bor_expr (135)
+        on left: 136 137
+        on right: 134 135 137
+    bxor_expr (136)
+        on left: 138 139
+        on right: 136 137 139
+    band_expr (137)
+        on left: 140 141
+        on right: 138 139 141
+    eq_expr (138)
+        on left: 142 143 144
+        on right: 140 141 143 144
+    rel_expr (139)
+        on left: 145 146 147 148 149
+        on right: 142 143 144 146 147 148 149
+    shift_expr (140)
+        on left: 150 151 152
+        on right: 145 146 147 148 149 151 152
+    add_expr (141)
+        on left: 153 154 155
+        on right: 150 151 152 154 155
+    mul_expr (142)
+        on left: 156 157 158 159
+        on right: 153 154 155 157 158 159
+    cast_expr (143)
+        on left: 160 161
+        on right: 156 157 158 159 161 165
+    unary_expr (144)
+        on left: 162 163 164 165 166 167
+        on right: 160 163 164 166
+    unary_op (145)
+        on left: 168 169 170 171 172 173
+        on right: 165
+    type_name (146)
+        on left: 174
+        on right: 161 167
+    abs_ptr (147)
+        on left: 175 176
+        on right: 174 176
+    postfix_expr (148)
+        on left: 177 178 179 180 181 182 183
+        on right: 162 178 179 180 181 182 183
+    primary (149)
+        on left: 184 185 186 187 188 189
+        on right: 177
+    str_list (150)
+        on left: 190 191
+        on right: 188 191
+    args (151)
+        on left: 192 193
+        on right: 179
+    arg_list (152)
+        on left: 194 195
+        on right: 193 195
+
+
+State 0
+
+    0 $accept: . program $end
+
+    $default  reduce using rule 2 (ext_list)
+
+    program   go to state 1
+    ext_list  go to state 2
+
+
+State 1
+
+    0 $accept: program . $end
+
+    $end  shift, and go to state 3
+
+
+State 2
+
+    1 program: ext_list .
+    3 ext_list: ext_list . ext
+
+    error      shift, and go to state 4
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+
+    $end  reduce using rule 1 (program)
+
+    ext          go to state 26
+    type_spec    go to state 27
+    decl_specs   go to state 28
+    spec         go to state 29
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    enum_spec    go to state 35
+
+
+State 3
+
+    0 $accept: program $end .
+
+    $default  accept
+
+
+State 4
+
+    8 ext: error . ';'
+    9    | error . '}'
+
+    ';'  shift, and go to state 36
+    '}'  shift, and go to state 37
+
+
+State 5
+
+   22 storage: AUTO .
+
+    $default  reduce using rule 22 (storage)
+
+
+State 6
+
+   28 base_type: CHAR .
+
+    $default  reduce using rule 28 (base_type)
+
+
+State 7
+
+   24 qualifier: CONST .
+
+    $default  reduce using rule 24 (qualifier)
+
+
+State 8
+
+   33 base_type: DOUBLE .
+
+    $default  reduce using rule 33 (base_type)
+
+
+State 9
+
+   46 enum_spec: ENUM . ID
+   47          | ENUM . ID '{' enum_list opt_comma '}'
+   48          | ENUM . '{' enum_list opt_comma '}'
+
+    ID   shift, and go to state 38
+    '{'  shift, and go to state 39
+
+
+State 10
+
+   20 storage: EXTERN .
+
+    $default  reduce using rule 20 (storage)
+
+
+State 11
+
+   32 base_type: FLOAT .
+
+    $default  reduce using rule 32 (base_type)
+
+
+State 12
+
+   26 qualifier: INLINE .
+
+    $default  reduce using rule 26 (qualifier)
+
+
+State 13
+
+   30 base_type: INT .
+
+    $default  reduce using rule 30 (base_type)
+
+
+State 14
+
+   31 base_type: LONG .
+
+    $default  reduce using rule 31 (base_type)
+
+
+State 15
+
+   23 storage: REGISTER .
+
+    $default  reduce using rule 23 (storage)
+
+
+State 16
+
+   29 base_type: SHORT .
+
+    $default  reduce using rule 29 (base_type)
+
+
+State 17
+
+   34 base_type: SIGNED .
+
+    $default  reduce using rule 34 (base_type)
+
+
+State 18
+
+   21 storage: STATIC .
+
+    $default  reduce using rule 21 (storage)
+
+
+State 19
+
+   39 su_kw: STRUCT .
+
+    $default  reduce using rule 39 (su_kw)
+
+
+State 20
+
+   19 storage: TYPEDEF .
+
+    $default  reduce using rule 19 (storage)
+
+
+State 21
+
+   40 su_kw: UNION .
+
+    $default  reduce using rule 40 (su_kw)
+
+
+State 22
+
+   35 base_type: UNSIGNED .
+
+    $default  reduce using rule 35 (base_type)
+
+
+State 23
+
+   27 base_type: VOID .
+
+    $default  reduce using rule 27 (base_type)
+
+
+State 24
+
+   25 qualifier: VOLATILE .
+
+    $default  reduce using rule 25 (qualifier)
+
+
+State 25
+
+   18 spec: TYPE_NAME .
+
+    $default  reduce using rule 18 (spec)
+
+
+State 26
+
+    3 ext_list: ext_list ext .
+
+    $default  reduce using rule 3 (ext_list)
+
+
+State 27
+
+    4 ext: type_spec . ';'
+    5    | type_spec . declarator '(' params ')' block
+    6    | type_spec . declarator '(' params ')' ';'
+    7    | type_spec . init_declarators ';'
+
+    ID   shift, and go to state 40
+    ';'  shift, and go to state 41
+    '*'  shift, and go to state 42
+
+    declarator        go to state 43
+    init_declarators  go to state 44
+    init_declarator   go to state 45
+
+
+State 28
+
+   10 type_spec: decl_specs .
+   12 decl_specs: decl_specs . spec
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+
+    $default  reduce using rule 10 (type_spec)
+
+    spec         go to state 46
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    enum_spec    go to state 35
+
+
+State 29
+
+   11 decl_specs: spec .
+
+    $default  reduce using rule 11 (decl_specs)
+
+
+State 30
+
+   13 spec: storage .
+
+    $default  reduce using rule 13 (spec)
+
+
+State 31
+
+   14 spec: qualifier .
+
+    $default  reduce using rule 14 (spec)
+
+
+State 32
+
+   15 spec: base_type .
+
+    $default  reduce using rule 15 (spec)
+
+
+State 33
+
+   16 spec: struct_spec .
+
+    $default  reduce using rule 16 (spec)
+
+
+State 34
+
+   36 struct_spec: su_kw . ID
+   37            | su_kw . ID '{' member_list '}'
+   38            | su_kw . '{' member_list '}'
+
+    ID   shift, and go to state 47
+    '{'  shift, and go to state 48
+
+
+State 35
+
+   17 spec: enum_spec .
+
+    $default  reduce using rule 17 (spec)
+
+
+State 36
+
+    8 ext: error ';' .
+
+    $default  reduce using rule 8 (ext)
+
+
+State 37
+
+    9 ext: error '}' .
+
+    $default  reduce using rule 9 (ext)
+
+
+State 38
+
+   46 enum_spec: ENUM ID .
+   47          | ENUM ID . '{' enum_list opt_comma '}'
+
+    '{'  shift, and go to state 49
+
+    $default  reduce using rule 46 (enum_spec)
+
+
+State 39
+
+   48 enum_spec: ENUM '{' . enum_list opt_comma '}'
+
+    ID  shift, and go to state 50
+
+    enum_list   go to state 51
+    enumerator  go to state 52
+
+
+State 40
+
+   55 declarator: ID .
+
+    $default  reduce using rule 55 (declarator)
+
+
+State 41
+
+    4 ext: type_spec ';' .
+
+    $default  reduce using rule 4 (ext)
+
+
+State 42
+
+   56 declarator: '*' . ptr_quals declarator
+
+    $default  reduce using rule 57 (ptr_quals)
+
+    ptr_quals  go to state 53
+
+
+State 43
+
+    5 ext: type_spec declarator . '(' params ')' block
+    6    | type_spec declarator . '(' params ')' ';'
+   66 init_declarator: declarator . dims init_opt
+
+    '('  shift, and go to state 54
+
+    $default  reduce using rule 60 (dims)
+
+    dims  go to state 55
+
+
+State 44
+
+    7 ext: type_spec init_declarators . ';'
+   65 init_declarators: init_declarators . ',' init_declarator
+
+    ';'  shift, and go to state 56
+    ','  shift, and go to state 57
+
+
+State 45
+
+   64 init_declarators: init_declarator .
+
+    $default  reduce using rule 64 (init_declarators)
+
+
+State 46
+
+   12 decl_specs: decl_specs spec .
+
+    $default  reduce using rule 12 (decl_specs)
+
+
+State 47
+
+   36 struct_spec: su_kw ID .
+   37            | su_kw ID . '{' member_list '}'
+
+    '{'  shift, and go to state 58
+
+    $default  reduce using rule 36 (struct_spec)
+
+
+State 48
+
+   38 struct_spec: su_kw '{' . member_list '}'
+
+    $default  reduce using rule 41 (member_list)
+
+    member_list  go to state 59
+
+
+State 49
+
+   47 enum_spec: ENUM ID '{' . enum_list opt_comma '}'
+
+    ID  shift, and go to state 50
+
+    enum_list   go to state 60
+    enumerator  go to state 52
+
+
+State 50
+
+   53 enumerator: ID .
+   54           | ID . '=' cond_expr
+
+    '='  shift, and go to state 61
+
+    $default  reduce using rule 53 (enumerator)
+
+
+State 51
+
+   48 enum_spec: ENUM '{' enum_list . opt_comma '}'
+   50 enum_list: enum_list . ',' enumerator
+
+    ','  shift, and go to state 62
+
+    $default  reduce using rule 51 (opt_comma)
+
+    opt_comma  go to state 63
+
+
+State 52
+
+   49 enum_list: enumerator .
+
+    $default  reduce using rule 49 (enum_list)
+
+
+State 53
+
+   56 declarator: '*' ptr_quals . declarator
+   58 ptr_quals: ptr_quals . CONST
+   59          | ptr_quals . VOLATILE
+
+    CONST     shift, and go to state 64
+    VOLATILE  shift, and go to state 65
+    ID        shift, and go to state 40
+    '*'       shift, and go to state 42
+
+    declarator  go to state 66
+
+
+State 54
+
+    5 ext: type_spec declarator '(' . params ')' block
+    6    | type_spec declarator '(' . params ')' ';'
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+
+    $default  reduce using rule 76 (params)
+
+    type_spec    go to state 67
+    decl_specs   go to state 28
+    spec         go to state 29
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    enum_spec    go to state 35
+    params       go to state 68
+    param_list   go to state 69
+    param        go to state 70
+
+
+State 55
+
+   61 dims: dims . '[' dim_size ']'
+   66 init_declarator: declarator dims . init_opt
+
+    '='  shift, and go to state 71
+    '['  shift, and go to state 72
+
+    $default  reduce using rule 67 (init_opt)
+
+    init_opt  go to state 73
+
+
+State 56
+
+    7 ext: type_spec init_declarators ';' .
+
+    $default  reduce using rule 7 (ext)
+
+
+State 57
+
+   65 init_declarators: init_declarators ',' . init_declarator
+
+    ID   shift, and go to state 40
+    '*'  shift, and go to state 42
+
+    declarator       go to state 74
+    init_declarator  go to state 75
+
+
+State 58
+
+   37 struct_spec: su_kw ID '{' . member_list '}'
+
+    $default  reduce using rule 41 (member_list)
+
+    member_list  go to state 76
+
+
+State 59
+
+   38 struct_spec: su_kw '{' member_list . '}'
+   42 member_list: member_list . member
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+    '}'        shift, and go to state 77
+
+    type_spec    go to state 78
+    decl_specs   go to state 28
+    spec         go to state 29
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    member       go to state 79
+    enum_spec    go to state 35
+
+
+State 60
+
+   47 enum_spec: ENUM ID '{' enum_list . opt_comma '}'
+   50 enum_list: enum_list . ',' enumerator
+
+    ','  shift, and go to state 62
+
+    $default  reduce using rule 51 (opt_comma)
+
+    opt_comma  go to state 80
+
+
+State 61
+
+   54 enumerator: ID '=' . cond_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cond_expr     go to state 96
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 62
+
+   50 enum_list: enum_list ',' . enumerator
+   52 opt_comma: ',' .
+
+    ID  shift, and go to state 50
+
+    $default  reduce using rule 52 (opt_comma)
+
+    enumerator  go to state 113
+
+
+State 63
+
+   48 enum_spec: ENUM '{' enum_list opt_comma . '}'
+
+    '}'  shift, and go to state 114
+
+
+State 64
+
+   58 ptr_quals: ptr_quals CONST .
+
+    $default  reduce using rule 58 (ptr_quals)
+
+
+State 65
+
+   59 ptr_quals: ptr_quals VOLATILE .
+
+    $default  reduce using rule 59 (ptr_quals)
+
+
+State 66
+
+   56 declarator: '*' ptr_quals declarator .
+
+    $default  reduce using rule 56 (declarator)
+
+
+State 67
+
+   81 param: type_spec . param_decl
+
+    ID   shift, and go to state 115
+    '*'  shift, and go to state 116
+
+    $default  reduce using rule 60 (dims)
+
+    dims        go to state 117
+    param_decl  go to state 118
+
+
+State 68
+
+    5 ext: type_spec declarator '(' params . ')' block
+    6    | type_spec declarator '(' params . ')' ';'
+
+    ')'  shift, and go to state 119
+
+
+State 69
+
+   77 params: param_list .
+   78       | param_list . ',' ELLIPSIS
+   80 param_list: param_list . ',' param
+
+    ','  shift, and go to state 120
+
+    $default  reduce using rule 77 (params)
+
+
+State 70
+
+   79 param_list: param .
+
+    $default  reduce using rule 79 (param_list)
+
+
+State 71
+
+   68 init_opt: '=' . initializer
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 121
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    initializer   go to state 122
+    assign_expr   go to state 123
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 72
+
+   61 dims: dims '[' . dim_size ']'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 62 (dim_size)
+
+    dim_size      go to state 125
+    cond_expr     go to state 126
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 73
+
+   66 init_declarator: declarator dims init_opt .
+
+    $default  reduce using rule 66 (init_declarator)
+
+
+State 74
+
+   66 init_declarator: declarator . dims init_opt
+
+    $default  reduce using rule 60 (dims)
+
+    dims  go to state 55
+
+
+State 75
+
+   65 init_declarators: init_declarators ',' init_declarator .
+
+    $default  reduce using rule 65 (init_declarators)
+
+
+State 76
+
+   37 struct_spec: su_kw ID '{' member_list . '}'
+   42 member_list: member_list . member
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+    '}'        shift, and go to state 127
+
+    type_spec    go to state 78
+    decl_specs   go to state 28
+    spec         go to state 29
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    member       go to state 79
+    enum_spec    go to state 35
+
+
+State 77
+
+   38 struct_spec: su_kw '{' member_list '}' .
+
+    $default  reduce using rule 38 (struct_spec)
+
+
+State 78
+
+   43 member: type_spec . member_declarators ';'
+
+    ID   shift, and go to state 40
+    '*'  shift, and go to state 42
+
+    member_declarators  go to state 128
+    declarator          go to state 129
+
+
+State 79
+
+   42 member_list: member_list member .
+
+    $default  reduce using rule 42 (member_list)
+
+
+State 80
+
+   47 enum_spec: ENUM ID '{' enum_list opt_comma . '}'
+
+    '}'  shift, and go to state 130
+
+
+State 81
+
+  166 unary_expr: SIZEOF . unary_expr
+  167           | SIZEOF . '(' type_name ')'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 131
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    unary_expr    go to state 132
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 82
+
+  184 primary: ID .
+
+    $default  reduce using rule 184 (primary)
+
+
+State 83
+
+  185 primary: INTLIT .
+
+    $default  reduce using rule 185 (primary)
+
+
+State 84
+
+  186 primary: FLOATLIT .
+
+    $default  reduce using rule 186 (primary)
+
+
+State 85
+
+  187 primary: CHARLIT .
+
+    $default  reduce using rule 187 (primary)
+
+
+State 86
+
+  190 str_list: STRLIT .
+
+    $default  reduce using rule 190 (str_list)
+
+
+State 87
+
+  163 unary_expr: INC . unary_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 133
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    unary_expr    go to state 134
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 88
+
+  164 unary_expr: DEC . unary_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 133
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    unary_expr    go to state 135
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 89
+
+  161 cast_expr: '(' . type_name ')' cast_expr
+  189 primary: '(' . expr ')'
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    SIZEOF     shift, and go to state 81
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    ID         shift, and go to state 82
+    TYPE_NAME  shift, and go to state 25
+    INTLIT     shift, and go to state 83
+    FLOATLIT   shift, and go to state 84
+    CHARLIT    shift, and go to state 85
+    STRLIT     shift, and go to state 86
+    INC        shift, and go to state 87
+    DEC        shift, and go to state 88
+    '('        shift, and go to state 89
+    '*'        shift, and go to state 90
+    '&'        shift, and go to state 91
+    '+'        shift, and go to state 92
+    '-'        shift, and go to state 93
+    '!'        shift, and go to state 94
+    '~'        shift, and go to state 95
+
+    type_spec     go to state 136
+    decl_specs    go to state 28
+    spec          go to state 29
+    storage       go to state 30
+    qualifier     go to state 31
+    base_type     go to state 32
+    struct_spec   go to state 33
+    su_kw         go to state 34
+    enum_spec     go to state 35
+    expr          go to state 137
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    type_name     go to state 139
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 90
+
+  172 unary_op: '*' .
+
+    $default  reduce using rule 172 (unary_op)
+
+
+State 91
+
+  173 unary_op: '&' .
+
+    $default  reduce using rule 173 (unary_op)
+
+
+State 92
+
+  169 unary_op: '+' .
+
+    $default  reduce using rule 169 (unary_op)
+
+
+State 93
+
+  168 unary_op: '-' .
+
+    $default  reduce using rule 168 (unary_op)
+
+
+State 94
+
+  170 unary_op: '!' .
+
+    $default  reduce using rule 170 (unary_op)
+
+
+State 95
+
+  171 unary_op: '~' .
+
+    $default  reduce using rule 171 (unary_op)
+
+
+State 96
+
+   54 enumerator: ID '=' cond_expr .
+
+    $default  reduce using rule 54 (enumerator)
+
+
+State 97
+
+  130 cond_expr: lor_expr .
+  131          | lor_expr . '?' expr ':' cond_expr
+  133 lor_expr: lor_expr . OR land_expr
+
+    OR   shift, and go to state 140
+    '?'  shift, and go to state 141
+
+    $default  reduce using rule 130 (cond_expr)
+
+
+State 98
+
+  132 lor_expr: land_expr .
+  135 land_expr: land_expr . AND bor_expr
+
+    AND  shift, and go to state 142
+
+    $default  reduce using rule 132 (lor_expr)
+
+
+State 99
+
+  134 land_expr: bor_expr .
+  137 bor_expr: bor_expr . '|' bxor_expr
+
+    '|'  shift, and go to state 143
+
+    $default  reduce using rule 134 (land_expr)
+
+
+State 100
+
+  136 bor_expr: bxor_expr .
+  139 bxor_expr: bxor_expr . '^' band_expr
+
+    '^'  shift, and go to state 144
+
+    $default  reduce using rule 136 (bor_expr)
+
+
+State 101
+
+  138 bxor_expr: band_expr .
+  141 band_expr: band_expr . '&' eq_expr
+
+    '&'  shift, and go to state 145
+
+    $default  reduce using rule 138 (bxor_expr)
+
+
+State 102
+
+  140 band_expr: eq_expr .
+  143 eq_expr: eq_expr . EQ rel_expr
+  144        | eq_expr . NE rel_expr
+
+    EQ  shift, and go to state 146
+    NE  shift, and go to state 147
+
+    $default  reduce using rule 140 (band_expr)
+
+
+State 103
+
+  142 eq_expr: rel_expr .
+  146 rel_expr: rel_expr . '<' shift_expr
+  147         | rel_expr . '>' shift_expr
+  148         | rel_expr . LE shift_expr
+  149         | rel_expr . GE shift_expr
+
+    LE   shift, and go to state 148
+    GE   shift, and go to state 149
+    '<'  shift, and go to state 150
+    '>'  shift, and go to state 151
+
+    $default  reduce using rule 142 (eq_expr)
+
+
+State 104
+
+  145 rel_expr: shift_expr .
+  151 shift_expr: shift_expr . SHL add_expr
+  152           | shift_expr . SHR add_expr
+
+    SHL  shift, and go to state 152
+    SHR  shift, and go to state 153
+
+    $default  reduce using rule 145 (rel_expr)
+
+
+State 105
+
+  150 shift_expr: add_expr .
+  154 add_expr: add_expr . '+' mul_expr
+  155         | add_expr . '-' mul_expr
+
+    '+'  shift, and go to state 154
+    '-'  shift, and go to state 155
+
+    $default  reduce using rule 150 (shift_expr)
+
+
+State 106
+
+  153 add_expr: mul_expr .
+  157 mul_expr: mul_expr . '*' cast_expr
+  158         | mul_expr . '/' cast_expr
+  159         | mul_expr . '%' cast_expr
+
+    '*'  shift, and go to state 156
+    '/'  shift, and go to state 157
+    '%'  shift, and go to state 158
+
+    $default  reduce using rule 153 (add_expr)
+
+
+State 107
+
+  156 mul_expr: cast_expr .
+
+    $default  reduce using rule 156 (mul_expr)
+
+
+State 108
+
+  160 cast_expr: unary_expr .
+
+    $default  reduce using rule 160 (cast_expr)
+
+
+State 109
+
+  165 unary_expr: unary_op . cast_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cast_expr     go to state 159
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 110
+
+  162 unary_expr: postfix_expr .
+  178 postfix_expr: postfix_expr . '[' expr ']'
+  179             | postfix_expr . '(' args ')'
+  180             | postfix_expr . '.' ID
+  181             | postfix_expr . ARROW ID
+  182             | postfix_expr . INC
+  183             | postfix_expr . DEC
+
+    INC    shift, and go to state 160
+    DEC    shift, and go to state 161
+    ARROW  shift, and go to state 162
+    '('    shift, and go to state 163
+    '['    shift, and go to state 164
+    '.'    shift, and go to state 165
+
+    $default  reduce using rule 162 (unary_expr)
+
+
+State 111
+
+  177 postfix_expr: primary .
+
+    $default  reduce using rule 177 (postfix_expr)
+
+
+State 112
+
+  188 primary: str_list .
+  191 str_list: str_list . STRLIT
+
+    STRLIT  shift, and go to state 166
+
+    $default  reduce using rule 188 (primary)
+
+
+State 113
+
+   50 enum_list: enum_list ',' enumerator .
+
+    $default  reduce using rule 50 (enum_list)
+
+
+State 114
+
+   48 enum_spec: ENUM '{' enum_list opt_comma '}' .
+
+    $default  reduce using rule 48 (enum_spec)
+
+
+State 115
+
+   83 param_decl: ID . dims
+
+    $default  reduce using rule 60 (dims)
+
+    dims  go to state 167
+
+
+State 116
+
+   84 param_decl: '*' . ptr_quals param_decl
+
+    $default  reduce using rule 57 (ptr_quals)
+
+    ptr_quals  go to state 168
+
+
+State 117
+
+   61 dims: dims . '[' dim_size ']'
+   82 param_decl: dims .
+
+    '['  shift, and go to state 72
+
+    $default  reduce using rule 82 (param_decl)
+
+
+State 118
+
+   81 param: type_spec param_decl .
+
+    $default  reduce using rule 81 (param)
+
+
+State 119
+
+    5 ext: type_spec declarator '(' params ')' . block
+    6    | type_spec declarator '(' params ')' . ';'
+
+    ';'  shift, and go to state 169
+    '{'  shift, and go to state 170
+
+    block  go to state 171
+
+
+State 120
+
+   78 params: param_list ',' . ELLIPSIS
+   80 param_list: param_list ',' . param
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+    ELLIPSIS   shift, and go to state 172
+
+    type_spec    go to state 67
+    decl_specs   go to state 28
+    spec         go to state 29
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    enum_spec    go to state 35
+    param        go to state 173
+
+
+State 121
+
+   70 initializer: '{' . init_items '}'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 121
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 71 (init_items)
+
+    initializer     go to state 174
+    init_items      go to state 175
+    init_item_list  go to state 176
+    assign_expr     go to state 123
+    cond_expr       go to state 124
+    lor_expr        go to state 97
+    land_expr       go to state 98
+    bor_expr        go to state 99
+    bxor_expr       go to state 100
+    band_expr       go to state 101
+    eq_expr         go to state 102
+    rel_expr        go to state 103
+    shift_expr      go to state 104
+    add_expr        go to state 105
+    mul_expr        go to state 106
+    cast_expr       go to state 107
+    unary_expr      go to state 108
+    unary_op        go to state 109
+    postfix_expr    go to state 110
+    primary         go to state 111
+    str_list        go to state 112
+
+
+State 122
+
+   68 init_opt: '=' initializer .
+
+    $default  reduce using rule 68 (init_opt)
+
+
+State 123
+
+   69 initializer: assign_expr .
+
+    $default  reduce using rule 69 (initializer)
+
+
+State 124
+
+  117 assign_expr: cond_expr .
+  118            | cond_expr . assign_op assign_expr
+
+    ADD_ASSIGN  shift, and go to state 177
+    SUB_ASSIGN  shift, and go to state 178
+    MUL_ASSIGN  shift, and go to state 179
+    DIV_ASSIGN  shift, and go to state 180
+    MOD_ASSIGN  shift, and go to state 181
+    AND_ASSIGN  shift, and go to state 182
+    OR_ASSIGN   shift, and go to state 183
+    XOR_ASSIGN  shift, and go to state 184
+    SHL_ASSIGN  shift, and go to state 185
+    SHR_ASSIGN  shift, and go to state 186
+    '='         shift, and go to state 187
+
+    $default  reduce using rule 117 (assign_expr)
+
+    assign_op  go to state 188
+
+
+State 125
+
+   61 dims: dims '[' dim_size . ']'
+
+    ']'  shift, and go to state 189
+
+
+State 126
+
+   63 dim_size: cond_expr .
+
+    $default  reduce using rule 63 (dim_size)
+
+
+State 127
+
+   37 struct_spec: su_kw ID '{' member_list '}' .
+
+    $default  reduce using rule 37 (struct_spec)
+
+
+State 128
+
+   43 member: type_spec member_declarators . ';'
+   45 member_declarators: member_declarators . ',' declarator dims
+
+    ';'  shift, and go to state 190
+    ','  shift, and go to state 191
+
+
+State 129
+
+   44 member_declarators: declarator . dims
+
+    $default  reduce using rule 60 (dims)
+
+    dims  go to state 192
+
+
+State 130
+
+   47 enum_spec: ENUM ID '{' enum_list opt_comma '}' .
+
+    $default  reduce using rule 47 (enum_spec)
+
+
+State 131
+
+  167 unary_expr: SIZEOF '(' . type_name ')'
+  189 primary: '(' . expr ')'
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    SIZEOF     shift, and go to state 81
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    ID         shift, and go to state 82
+    TYPE_NAME  shift, and go to state 25
+    INTLIT     shift, and go to state 83
+    FLOATLIT   shift, and go to state 84
+    CHARLIT    shift, and go to state 85
+    STRLIT     shift, and go to state 86
+    INC        shift, and go to state 87
+    DEC        shift, and go to state 88
+    '('        shift, and go to state 89
+    '*'        shift, and go to state 90
+    '&'        shift, and go to state 91
+    '+'        shift, and go to state 92
+    '-'        shift, and go to state 93
+    '!'        shift, and go to state 94
+    '~'        shift, and go to state 95
+
+    type_spec     go to state 136
+    decl_specs    go to state 28
+    spec          go to state 29
+    storage       go to state 30
+    qualifier     go to state 31
+    base_type     go to state 32
+    struct_spec   go to state 33
+    su_kw         go to state 34
+    enum_spec     go to state 35
+    expr          go to state 137
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    type_name     go to state 193
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 132
+
+  166 unary_expr: SIZEOF unary_expr .
+
+    $default  reduce using rule 166 (unary_expr)
+
+
+State 133
+
+  189 primary: '(' . expr ')'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 137
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 134
+
+  163 unary_expr: INC unary_expr .
+
+    $default  reduce using rule 163 (unary_expr)
+
+
+State 135
+
+  164 unary_expr: DEC unary_expr .
+
+    $default  reduce using rule 164 (unary_expr)
+
+
+State 136
+
+  174 type_name: type_spec . abs_ptr
+
+    $default  reduce using rule 175 (abs_ptr)
+
+    abs_ptr  go to state 194
+
+
+State 137
+
+  116 expr: expr . ',' assign_expr
+  189 primary: '(' expr . ')'
+
+    ')'  shift, and go to state 195
+    ','  shift, and go to state 196
+
+
+State 138
+
+  115 expr: assign_expr .
+
+    $default  reduce using rule 115 (expr)
+
+
+State 139
+
+  161 cast_expr: '(' type_name . ')' cast_expr
+
+    ')'  shift, and go to state 197
+
+
+State 140
+
+  133 lor_expr: lor_expr OR . land_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    land_expr     go to state 198
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 141
+
+  131 cond_expr: lor_expr '?' . expr ':' cond_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 199
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 142
+
+  135 land_expr: land_expr AND . bor_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    bor_expr      go to state 200
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 143
+
+  137 bor_expr: bor_expr '|' . bxor_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    bxor_expr     go to state 201
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 144
+
+  139 bxor_expr: bxor_expr '^' . band_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    band_expr     go to state 202
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 145
+
+  141 band_expr: band_expr '&' . eq_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    eq_expr       go to state 203
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 146
+
+  143 eq_expr: eq_expr EQ . rel_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    rel_expr      go to state 204
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 147
+
+  144 eq_expr: eq_expr NE . rel_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    rel_expr      go to state 205
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 148
+
+  148 rel_expr: rel_expr LE . shift_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    shift_expr    go to state 206
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 149
+
+  149 rel_expr: rel_expr GE . shift_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    shift_expr    go to state 207
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 150
+
+  146 rel_expr: rel_expr '<' . shift_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    shift_expr    go to state 208
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 151
+
+  147 rel_expr: rel_expr '>' . shift_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    shift_expr    go to state 209
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 152
+
+  151 shift_expr: shift_expr SHL . add_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    add_expr      go to state 210
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 153
+
+  152 shift_expr: shift_expr SHR . add_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    add_expr      go to state 211
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 154
+
+  154 add_expr: add_expr '+' . mul_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    mul_expr      go to state 212
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 155
+
+  155 add_expr: add_expr '-' . mul_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    mul_expr      go to state 213
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 156
+
+  157 mul_expr: mul_expr '*' . cast_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cast_expr     go to state 214
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 157
+
+  158 mul_expr: mul_expr '/' . cast_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cast_expr     go to state 215
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 158
+
+  159 mul_expr: mul_expr '%' . cast_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cast_expr     go to state 216
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 159
+
+  165 unary_expr: unary_op cast_expr .
+
+    $default  reduce using rule 165 (unary_expr)
+
+
+State 160
+
+  182 postfix_expr: postfix_expr INC .
+
+    $default  reduce using rule 182 (postfix_expr)
+
+
+State 161
+
+  183 postfix_expr: postfix_expr DEC .
+
+    $default  reduce using rule 183 (postfix_expr)
+
+
+State 162
+
+  181 postfix_expr: postfix_expr ARROW . ID
+
+    ID  shift, and go to state 217
+
+
+State 163
+
+  179 postfix_expr: postfix_expr '(' . args ')'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 192 (args)
+
+    assign_expr   go to state 218
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+    args          go to state 219
+    arg_list      go to state 220
+
+
+State 164
+
+  178 postfix_expr: postfix_expr '[' . expr ']'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 221
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 165
+
+  180 postfix_expr: postfix_expr '.' . ID
+
+    ID  shift, and go to state 222
+
+
+State 166
+
+  191 str_list: str_list STRLIT .
+
+    $default  reduce using rule 191 (str_list)
+
+
+State 167
+
+   61 dims: dims . '[' dim_size ']'
+   83 param_decl: ID dims .
+
+    '['  shift, and go to state 72
+
+    $default  reduce using rule 83 (param_decl)
+
+
+State 168
+
+   58 ptr_quals: ptr_quals . CONST
+   59          | ptr_quals . VOLATILE
+   84 param_decl: '*' ptr_quals . param_decl
+
+    CONST     shift, and go to state 64
+    VOLATILE  shift, and go to state 65
+    ID        shift, and go to state 115
+    '*'       shift, and go to state 116
+
+    $default  reduce using rule 60 (dims)
+
+    dims        go to state 117
+    param_decl  go to state 223
+
+
+State 169
+
+    6 ext: type_spec declarator '(' params ')' ';' .
+
+    $default  reduce using rule 6 (ext)
+
+
+State 170
+
+   85 block: '{' . item_list '}'
+
+    $default  reduce using rule 86 (item_list)
+
+    item_list  go to state 224
+
+
+State 171
+
+    5 ext: type_spec declarator '(' params ')' block .
+
+    $default  reduce using rule 5 (ext)
+
+
+State 172
+
+   78 params: param_list ',' ELLIPSIS .
+
+    $default  reduce using rule 78 (params)
+
+
+State 173
+
+   80 param_list: param_list ',' param .
+
+    $default  reduce using rule 80 (param_list)
+
+
+State 174
+
+   74 init_item_list: initializer .
+
+    $default  reduce using rule 74 (init_item_list)
+
+
+State 175
+
+   70 initializer: '{' init_items . '}'
+
+    '}'  shift, and go to state 225
+
+
+State 176
+
+   72 init_items: init_item_list .
+   73           | init_item_list . ','
+   75 init_item_list: init_item_list . ',' initializer
+
+    ','  shift, and go to state 226
+
+    $default  reduce using rule 72 (init_items)
+
+
+State 177
+
+  120 assign_op: ADD_ASSIGN .
+
+    $default  reduce using rule 120 (assign_op)
+
+
+State 178
+
+  121 assign_op: SUB_ASSIGN .
+
+    $default  reduce using rule 121 (assign_op)
+
+
+State 179
+
+  122 assign_op: MUL_ASSIGN .
+
+    $default  reduce using rule 122 (assign_op)
+
+
+State 180
+
+  123 assign_op: DIV_ASSIGN .
+
+    $default  reduce using rule 123 (assign_op)
+
+
+State 181
+
+  124 assign_op: MOD_ASSIGN .
+
+    $default  reduce using rule 124 (assign_op)
+
+
+State 182
+
+  125 assign_op: AND_ASSIGN .
+
+    $default  reduce using rule 125 (assign_op)
+
+
+State 183
+
+  126 assign_op: OR_ASSIGN .
+
+    $default  reduce using rule 126 (assign_op)
+
+
+State 184
+
+  127 assign_op: XOR_ASSIGN .
+
+    $default  reduce using rule 127 (assign_op)
+
+
+State 185
+
+  128 assign_op: SHL_ASSIGN .
+
+    $default  reduce using rule 128 (assign_op)
+
+
+State 186
+
+  129 assign_op: SHR_ASSIGN .
+
+    $default  reduce using rule 129 (assign_op)
+
+
+State 187
+
+  119 assign_op: '=' .
+
+    $default  reduce using rule 119 (assign_op)
+
+
+State 188
+
+  118 assign_expr: cond_expr assign_op . assign_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    assign_expr   go to state 227
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 189
+
+   61 dims: dims '[' dim_size ']' .
+
+    $default  reduce using rule 61 (dims)
+
+
+State 190
+
+   43 member: type_spec member_declarators ';' .
+
+    $default  reduce using rule 43 (member)
+
+
+State 191
+
+   45 member_declarators: member_declarators ',' . declarator dims
+
+    ID   shift, and go to state 40
+    '*'  shift, and go to state 42
+
+    declarator  go to state 228
+
+
+State 192
+
+   44 member_declarators: declarator dims .
+   61 dims: dims . '[' dim_size ']'
+
+    '['  shift, and go to state 72
+
+    $default  reduce using rule 44 (member_declarators)
+
+
+State 193
+
+  167 unary_expr: SIZEOF '(' type_name . ')'
+
+    ')'  shift, and go to state 229
+
+
+State 194
+
+  174 type_name: type_spec abs_ptr .
+  176 abs_ptr: abs_ptr . '*'
+
+    '*'  shift, and go to state 230
+
+    $default  reduce using rule 174 (type_name)
+
+
+State 195
+
+  189 primary: '(' expr ')' .
+
+    $default  reduce using rule 189 (primary)
+
+
+State 196
+
+  116 expr: expr ',' . assign_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    assign_expr   go to state 231
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 197
+
+  161 cast_expr: '(' type_name ')' . cast_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cast_expr     go to state 232
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 198
+
+  133 lor_expr: lor_expr OR land_expr .
+  135 land_expr: land_expr . AND bor_expr
+
+    AND  shift, and go to state 142
+
+    $default  reduce using rule 133 (lor_expr)
+
+
+State 199
+
+  116 expr: expr . ',' assign_expr
+  131 cond_expr: lor_expr '?' expr . ':' cond_expr
+
+    ','  shift, and go to state 196
+    ':'  shift, and go to state 233
+
+
+State 200
+
+  135 land_expr: land_expr AND bor_expr .
+  137 bor_expr: bor_expr . '|' bxor_expr
+
+    '|'  shift, and go to state 143
+
+    $default  reduce using rule 135 (land_expr)
+
+
+State 201
+
+  137 bor_expr: bor_expr '|' bxor_expr .
+  139 bxor_expr: bxor_expr . '^' band_expr
+
+    '^'  shift, and go to state 144
+
+    $default  reduce using rule 137 (bor_expr)
+
+
+State 202
+
+  139 bxor_expr: bxor_expr '^' band_expr .
+  141 band_expr: band_expr . '&' eq_expr
+
+    '&'  shift, and go to state 145
+
+    $default  reduce using rule 139 (bxor_expr)
+
+
+State 203
+
+  141 band_expr: band_expr '&' eq_expr .
+  143 eq_expr: eq_expr . EQ rel_expr
+  144        | eq_expr . NE rel_expr
+
+    EQ  shift, and go to state 146
+    NE  shift, and go to state 147
+
+    $default  reduce using rule 141 (band_expr)
+
+
+State 204
+
+  143 eq_expr: eq_expr EQ rel_expr .
+  146 rel_expr: rel_expr . '<' shift_expr
+  147         | rel_expr . '>' shift_expr
+  148         | rel_expr . LE shift_expr
+  149         | rel_expr . GE shift_expr
+
+    LE   shift, and go to state 148
+    GE   shift, and go to state 149
+    '<'  shift, and go to state 150
+    '>'  shift, and go to state 151
+
+    $default  reduce using rule 143 (eq_expr)
+
+
+State 205
+
+  144 eq_expr: eq_expr NE rel_expr .
+  146 rel_expr: rel_expr . '<' shift_expr
+  147         | rel_expr . '>' shift_expr
+  148         | rel_expr . LE shift_expr
+  149         | rel_expr . GE shift_expr
+
+    LE   shift, and go to state 148
+    GE   shift, and go to state 149
+    '<'  shift, and go to state 150
+    '>'  shift, and go to state 151
+
+    $default  reduce using rule 144 (eq_expr)
+
+
+State 206
+
+  148 rel_expr: rel_expr LE shift_expr .
+  151 shift_expr: shift_expr . SHL add_expr
+  152           | shift_expr . SHR add_expr
+
+    SHL  shift, and go to state 152
+    SHR  shift, and go to state 153
+
+    $default  reduce using rule 148 (rel_expr)
+
+
+State 207
+
+  149 rel_expr: rel_expr GE shift_expr .
+  151 shift_expr: shift_expr . SHL add_expr
+  152           | shift_expr . SHR add_expr
+
+    SHL  shift, and go to state 152
+    SHR  shift, and go to state 153
+
+    $default  reduce using rule 149 (rel_expr)
+
+
+State 208
+
+  146 rel_expr: rel_expr '<' shift_expr .
+  151 shift_expr: shift_expr . SHL add_expr
+  152           | shift_expr . SHR add_expr
+
+    SHL  shift, and go to state 152
+    SHR  shift, and go to state 153
+
+    $default  reduce using rule 146 (rel_expr)
+
+
+State 209
+
+  147 rel_expr: rel_expr '>' shift_expr .
+  151 shift_expr: shift_expr . SHL add_expr
+  152           | shift_expr . SHR add_expr
+
+    SHL  shift, and go to state 152
+    SHR  shift, and go to state 153
+
+    $default  reduce using rule 147 (rel_expr)
+
+
+State 210
+
+  151 shift_expr: shift_expr SHL add_expr .
+  154 add_expr: add_expr . '+' mul_expr
+  155         | add_expr . '-' mul_expr
+
+    '+'  shift, and go to state 154
+    '-'  shift, and go to state 155
+
+    $default  reduce using rule 151 (shift_expr)
+
+
+State 211
+
+  152 shift_expr: shift_expr SHR add_expr .
+  154 add_expr: add_expr . '+' mul_expr
+  155         | add_expr . '-' mul_expr
+
+    '+'  shift, and go to state 154
+    '-'  shift, and go to state 155
+
+    $default  reduce using rule 152 (shift_expr)
+
+
+State 212
+
+  154 add_expr: add_expr '+' mul_expr .
+  157 mul_expr: mul_expr . '*' cast_expr
+  158         | mul_expr . '/' cast_expr
+  159         | mul_expr . '%' cast_expr
+
+    '*'  shift, and go to state 156
+    '/'  shift, and go to state 157
+    '%'  shift, and go to state 158
+
+    $default  reduce using rule 154 (add_expr)
+
+
+State 213
+
+  155 add_expr: add_expr '-' mul_expr .
+  157 mul_expr: mul_expr . '*' cast_expr
+  158         | mul_expr . '/' cast_expr
+  159         | mul_expr . '%' cast_expr
+
+    '*'  shift, and go to state 156
+    '/'  shift, and go to state 157
+    '%'  shift, and go to state 158
+
+    $default  reduce using rule 155 (add_expr)
+
+
+State 214
+
+  157 mul_expr: mul_expr '*' cast_expr .
+
+    $default  reduce using rule 157 (mul_expr)
+
+
+State 215
+
+  158 mul_expr: mul_expr '/' cast_expr .
+
+    $default  reduce using rule 158 (mul_expr)
+
+
+State 216
+
+  159 mul_expr: mul_expr '%' cast_expr .
+
+    $default  reduce using rule 159 (mul_expr)
+
+
+State 217
+
+  181 postfix_expr: postfix_expr ARROW ID .
+
+    $default  reduce using rule 181 (postfix_expr)
+
+
+State 218
+
+  194 arg_list: assign_expr .
+
+    $default  reduce using rule 194 (arg_list)
+
+
+State 219
+
+  179 postfix_expr: postfix_expr '(' args . ')'
+
+    ')'  shift, and go to state 234
+
+
+State 220
+
+  193 args: arg_list .
+  195 arg_list: arg_list . ',' assign_expr
+
+    ','  shift, and go to state 235
+
+    $default  reduce using rule 193 (args)
+
+
+State 221
+
+  116 expr: expr . ',' assign_expr
+  178 postfix_expr: postfix_expr '[' expr . ']'
+
+    ','  shift, and go to state 196
+    ']'  shift, and go to state 236
+
+
+State 222
+
+  180 postfix_expr: postfix_expr '.' ID .
+
+    $default  reduce using rule 180 (postfix_expr)
+
+
+State 223
+
+   84 param_decl: '*' ptr_quals param_decl .
+
+    $default  reduce using rule 84 (param_decl)
+
+
+State 224
+
+   85 block: '{' item_list . '}'
+   87 item_list: item_list . item
+
+    error      shift, and go to state 237
+    AUTO       shift, and go to state 5
+    BREAK      shift, and go to state 238
+    CASE       shift, and go to state 239
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    CONTINUE   shift, and go to state 240
+    DEFAULT    shift, and go to state 241
+    DO         shift, and go to state 242
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    FOR        shift, and go to state 243
+    GOTO       shift, and go to state 244
+    IF         shift, and go to state 245
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    RETURN     shift, and go to state 246
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    SIZEOF     shift, and go to state 81
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    SWITCH     shift, and go to state 247
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    WHILE      shift, and go to state 248
+    ID         shift, and go to state 249
+    TYPE_NAME  shift, and go to state 25
+    INTLIT     shift, and go to state 83
+    FLOATLIT   shift, and go to state 84
+    CHARLIT    shift, and go to state 85
+    STRLIT     shift, and go to state 86
+    INC        shift, and go to state 87
+    DEC        shift, and go to state 88
+    ';'        shift, and go to state 250
+    '('        shift, and go to state 89
+    '}'        shift, and go to state 251
+    '{'        shift, and go to state 170
+    '*'        shift, and go to state 90
+    '&'        shift, and go to state 91
+    '+'        shift, and go to state 92
+    '-'        shift, and go to state 93
+    '!'        shift, and go to state 94
+    '~'        shift, and go to state 95
+
+    type_spec     go to state 252
+    decl_specs    go to state 28
+    spec          go to state 29
+    storage       go to state 30
+    qualifier     go to state 31
+    base_type     go to state 32
+    struct_spec   go to state 33
+    su_kw         go to state 34
+    enum_spec     go to state 35
+    block         go to state 253
+    item          go to state 254
+    local_decl    go to state 255
+    stmt          go to state 256
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 225
+
+   70 initializer: '{' init_items '}' .
+
+    $default  reduce using rule 70 (initializer)
+
+
+State 226
+
+   73 init_items: init_item_list ',' .
+   75 init_item_list: init_item_list ',' . initializer
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 121
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 73 (init_items)
+
+    initializer   go to state 258
+    assign_expr   go to state 123
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 227
+
+  118 assign_expr: cond_expr assign_op assign_expr .
+
+    $default  reduce using rule 118 (assign_expr)
+
+
+State 228
+
+   45 member_declarators: member_declarators ',' declarator . dims
+
+    $default  reduce using rule 60 (dims)
+
+    dims  go to state 259
+
+
+State 229
+
+  167 unary_expr: SIZEOF '(' type_name ')' .
+
+    $default  reduce using rule 167 (unary_expr)
+
+
+State 230
+
+  176 abs_ptr: abs_ptr '*' .
+
+    $default  reduce using rule 176 (abs_ptr)
+
+
+State 231
+
+  116 expr: expr ',' assign_expr .
+
+    $default  reduce using rule 116 (expr)
+
+
+State 232
+
+  161 cast_expr: '(' type_name ')' cast_expr .
+
+    $default  reduce using rule 161 (cast_expr)
+
+
+State 233
+
+  131 cond_expr: lor_expr '?' expr ':' . cond_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cond_expr     go to state 260
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 234
+
+  179 postfix_expr: postfix_expr '(' args ')' .
+
+    $default  reduce using rule 179 (postfix_expr)
+
+
+State 235
+
+  195 arg_list: arg_list ',' . assign_expr
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    assign_expr   go to state 261
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 236
+
+  178 postfix_expr: postfix_expr '[' expr ']' .
+
+    $default  reduce using rule 178 (postfix_expr)
+
+
+State 237
+
+  109 stmt: error . ';'
+
+    ';'  shift, and go to state 262
+
+
+State 238
+
+  105 stmt: BREAK . ';'
+
+    ';'  shift, and go to state 263
+
+
+State 239
+
+  102 stmt: CASE . cond_expr ':' stmt
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    cond_expr     go to state 264
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 240
+
+  106 stmt: CONTINUE . ';'
+
+    ';'  shift, and go to state 265
+
+
+State 241
+
+  103 stmt: DEFAULT . ':' stmt
+
+    ':'  shift, and go to state 266
+
+
+State 242
+
+   99 stmt: DO . stmt WHILE '(' expr ')' ';'
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 267
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 243
+
+  100 stmt: FOR . '(' for_init opt_expr ';' opt_expr ')' stmt
+
+    '('  shift, and go to state 268
+
+
+State 244
+
+  107 stmt: GOTO . ID ';'
+
+    ID  shift, and go to state 269
+
+
+State 245
+
+   96 stmt: IF . '(' expr ')' stmt
+   97     | IF . '(' expr ')' stmt ELSE stmt
+
+    '('  shift, and go to state 270
+
+
+State 246
+
+  104 stmt: RETURN . opt_expr ';'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 113 (opt_expr)
+
+    opt_expr      go to state 271
+    expr          go to state 272
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 247
+
+  101 stmt: SWITCH . '(' expr ')' stmt
+
+    '('  shift, and go to state 273
+
+
+State 248
+
+   98 stmt: WHILE . '(' expr ')' stmt
+
+    '('  shift, and go to state 274
+
+
+State 249
+
+  108 stmt: ID . ':' stmt
+  184 primary: ID .
+
+    ':'  shift, and go to state 275
+
+    $default  reduce using rule 184 (primary)
+
+
+State 250
+
+   94 stmt: ';' .
+
+    $default  reduce using rule 94 (stmt)
+
+
+State 251
+
+   85 block: '{' item_list '}' .
+
+    $default  reduce using rule 85 (block)
+
+
+State 252
+
+   90 local_decl: type_spec . ';'
+   91           | type_spec . init_declarators ';'
+   92           | type_spec . declarator '(' params ')' ';'
+
+    ID   shift, and go to state 40
+    ';'  shift, and go to state 276
+    '*'  shift, and go to state 42
+
+    declarator        go to state 277
+    init_declarators  go to state 278
+    init_declarator   go to state 45
+
+
+State 253
+
+   93 stmt: block .
+
+    $default  reduce using rule 93 (stmt)
+
+
+State 254
+
+   87 item_list: item_list item .
+
+    $default  reduce using rule 87 (item_list)
+
+
+State 255
+
+   88 item: local_decl .
+
+    $default  reduce using rule 88 (item)
+
+
+State 256
+
+   89 item: stmt .
+
+    $default  reduce using rule 89 (item)
+
+
+State 257
+
+   95 stmt: expr . ';'
+  116 expr: expr . ',' assign_expr
+
+    ';'  shift, and go to state 279
+    ','  shift, and go to state 196
+
+
+State 258
+
+   75 init_item_list: init_item_list ',' initializer .
+
+    $default  reduce using rule 75 (init_item_list)
+
+
+State 259
+
+   45 member_declarators: member_declarators ',' declarator dims .
+   61 dims: dims . '[' dim_size ']'
+
+    '['  shift, and go to state 72
+
+    $default  reduce using rule 45 (member_declarators)
+
+
+State 260
+
+  131 cond_expr: lor_expr '?' expr ':' cond_expr .
+
+    $default  reduce using rule 131 (cond_expr)
+
+
+State 261
+
+  195 arg_list: arg_list ',' assign_expr .
+
+    $default  reduce using rule 195 (arg_list)
+
+
+State 262
+
+  109 stmt: error ';' .
+
+    $default  reduce using rule 109 (stmt)
+
+
+State 263
+
+  105 stmt: BREAK ';' .
+
+    $default  reduce using rule 105 (stmt)
+
+
+State 264
+
+  102 stmt: CASE cond_expr . ':' stmt
+
+    ':'  shift, and go to state 280
+
+
+State 265
+
+  106 stmt: CONTINUE ';' .
+
+    $default  reduce using rule 106 (stmt)
+
+
+State 266
+
+  103 stmt: DEFAULT ':' . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 281
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 267
+
+   99 stmt: DO stmt . WHILE '(' expr ')' ';'
+
+    WHILE  shift, and go to state 282
+
+
+State 268
+
+  100 stmt: FOR '(' . for_init opt_expr ';' opt_expr ')' stmt
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    SIZEOF     shift, and go to state 81
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    ID         shift, and go to state 82
+    TYPE_NAME  shift, and go to state 25
+    INTLIT     shift, and go to state 83
+    FLOATLIT   shift, and go to state 84
+    CHARLIT    shift, and go to state 85
+    STRLIT     shift, and go to state 86
+    INC        shift, and go to state 87
+    DEC        shift, and go to state 88
+    ';'        shift, and go to state 283
+    '('        shift, and go to state 89
+    '*'        shift, and go to state 90
+    '&'        shift, and go to state 91
+    '+'        shift, and go to state 92
+    '-'        shift, and go to state 93
+    '!'        shift, and go to state 94
+    '~'        shift, and go to state 95
+
+    type_spec     go to state 252
+    decl_specs    go to state 28
+    spec          go to state 29
+    storage       go to state 30
+    qualifier     go to state 31
+    base_type     go to state 32
+    struct_spec   go to state 33
+    su_kw         go to state 34
+    enum_spec     go to state 35
+    local_decl    go to state 284
+    for_init      go to state 285
+    expr          go to state 286
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 269
+
+  107 stmt: GOTO ID . ';'
+
+    ';'  shift, and go to state 287
+
+
+State 270
+
+   96 stmt: IF '(' . expr ')' stmt
+   97     | IF '(' . expr ')' stmt ELSE stmt
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 288
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 271
+
+  104 stmt: RETURN opt_expr . ';'
+
+    ';'  shift, and go to state 289
+
+
+State 272
+
+  114 opt_expr: expr .
+  116 expr: expr . ',' assign_expr
+
+    ','  shift, and go to state 196
+
+    $default  reduce using rule 114 (opt_expr)
+
+
+State 273
+
+  101 stmt: SWITCH '(' . expr ')' stmt
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 290
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 274
+
+   98 stmt: WHILE '(' . expr ')' stmt
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 291
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 275
+
+  108 stmt: ID ':' . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 292
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 276
+
+   90 local_decl: type_spec ';' .
+
+    $default  reduce using rule 90 (local_decl)
+
+
+State 277
+
+   66 init_declarator: declarator . dims init_opt
+   92 local_decl: type_spec declarator . '(' params ')' ';'
+
+    '('  shift, and go to state 293
+
+    $default  reduce using rule 60 (dims)
+
+    dims  go to state 55
+
+
+State 278
+
+   65 init_declarators: init_declarators . ',' init_declarator
+   91 local_decl: type_spec init_declarators . ';'
+
+    ';'  shift, and go to state 294
+    ','  shift, and go to state 57
+
+
+State 279
+
+   95 stmt: expr ';' .
+
+    $default  reduce using rule 95 (stmt)
+
+
+State 280
+
+  102 stmt: CASE cond_expr ':' . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 295
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 281
+
+  103 stmt: DEFAULT ':' stmt .
+
+    $default  reduce using rule 103 (stmt)
+
+
+State 282
+
+   99 stmt: DO stmt WHILE . '(' expr ')' ';'
+
+    '('  shift, and go to state 296
+
+
+State 283
+
+  112 for_init: ';' .
+
+    $default  reduce using rule 112 (for_init)
+
+
+State 284
+
+  110 for_init: local_decl .
+
+    $default  reduce using rule 110 (for_init)
+
+
+State 285
+
+  100 stmt: FOR '(' for_init . opt_expr ';' opt_expr ')' stmt
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 113 (opt_expr)
+
+    opt_expr      go to state 297
+    expr          go to state 272
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 286
+
+  111 for_init: expr . ';'
+  116 expr: expr . ',' assign_expr
+
+    ';'  shift, and go to state 298
+    ','  shift, and go to state 196
+
+
+State 287
+
+  107 stmt: GOTO ID ';' .
+
+    $default  reduce using rule 107 (stmt)
+
+
+State 288
+
+   96 stmt: IF '(' expr . ')' stmt
+   97     | IF '(' expr . ')' stmt ELSE stmt
+  116 expr: expr . ',' assign_expr
+
+    ')'  shift, and go to state 299
+    ','  shift, and go to state 196
+
+
+State 289
+
+  104 stmt: RETURN opt_expr ';' .
+
+    $default  reduce using rule 104 (stmt)
+
+
+State 290
+
+  101 stmt: SWITCH '(' expr . ')' stmt
+  116 expr: expr . ',' assign_expr
+
+    ')'  shift, and go to state 300
+    ','  shift, and go to state 196
+
+
+State 291
+
+   98 stmt: WHILE '(' expr . ')' stmt
+  116 expr: expr . ',' assign_expr
+
+    ')'  shift, and go to state 301
+    ','  shift, and go to state 196
+
+
+State 292
+
+  108 stmt: ID ':' stmt .
+
+    $default  reduce using rule 108 (stmt)
+
+
+State 293
+
+   92 local_decl: type_spec declarator '(' . params ')' ';'
+
+    AUTO       shift, and go to state 5
+    CHAR       shift, and go to state 6
+    CONST      shift, and go to state 7
+    DOUBLE     shift, and go to state 8
+    ENUM       shift, and go to state 9
+    EXTERN     shift, and go to state 10
+    FLOAT      shift, and go to state 11
+    INLINE     shift, and go to state 12
+    INT        shift, and go to state 13
+    LONG       shift, and go to state 14
+    REGISTER   shift, and go to state 15
+    SHORT      shift, and go to state 16
+    SIGNED     shift, and go to state 17
+    STATIC     shift, and go to state 18
+    STRUCT     shift, and go to state 19
+    TYPEDEF    shift, and go to state 20
+    UNION      shift, and go to state 21
+    UNSIGNED   shift, and go to state 22
+    VOID       shift, and go to state 23
+    VOLATILE   shift, and go to state 24
+    TYPE_NAME  shift, and go to state 25
+
+    $default  reduce using rule 76 (params)
+
+    type_spec    go to state 67
+    decl_specs   go to state 28
+    spec         go to state 29
+    storage      go to state 30
+    qualifier    go to state 31
+    base_type    go to state 32
+    struct_spec  go to state 33
+    su_kw        go to state 34
+    enum_spec    go to state 35
+    params       go to state 302
+    param_list   go to state 69
+    param        go to state 70
+
+
+State 294
+
+   91 local_decl: type_spec init_declarators ';' .
+
+    $default  reduce using rule 91 (local_decl)
+
+
+State 295
+
+  102 stmt: CASE cond_expr ':' stmt .
+
+    $default  reduce using rule 102 (stmt)
+
+
+State 296
+
+   99 stmt: DO stmt WHILE '(' . expr ')' ';'
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    expr          go to state 303
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 297
+
+  100 stmt: FOR '(' for_init opt_expr . ';' opt_expr ')' stmt
+
+    ';'  shift, and go to state 304
+
+
+State 298
+
+  111 for_init: expr ';' .
+
+    $default  reduce using rule 111 (for_init)
+
+
+State 299
+
+   96 stmt: IF '(' expr ')' . stmt
+   97     | IF '(' expr ')' . stmt ELSE stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 305
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 300
+
+  101 stmt: SWITCH '(' expr ')' . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 306
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 301
+
+   98 stmt: WHILE '(' expr ')' . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 307
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 302
+
+   92 local_decl: type_spec declarator '(' params . ')' ';'
+
+    ')'  shift, and go to state 308
+
+
+State 303
+
+   99 stmt: DO stmt WHILE '(' expr . ')' ';'
+  116 expr: expr . ',' assign_expr
+
+    ')'  shift, and go to state 309
+    ','  shift, and go to state 196
+
+
+State 304
+
+  100 stmt: FOR '(' for_init opt_expr ';' . opt_expr ')' stmt
+
+    SIZEOF    shift, and go to state 81
+    ID        shift, and go to state 82
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    '('       shift, and go to state 89
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    $default  reduce using rule 113 (opt_expr)
+
+    opt_expr      go to state 310
+    expr          go to state 272
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 305
+
+   96 stmt: IF '(' expr ')' stmt .
+   97     | IF '(' expr ')' stmt . ELSE stmt
+
+    ELSE  shift, and go to state 311
+
+    $default  reduce using rule 96 (stmt)
+
+
+State 306
+
+  101 stmt: SWITCH '(' expr ')' stmt .
+
+    $default  reduce using rule 101 (stmt)
+
+
+State 307
+
+   98 stmt: WHILE '(' expr ')' stmt .
+
+    $default  reduce using rule 98 (stmt)
+
+
+State 308
+
+   92 local_decl: type_spec declarator '(' params ')' . ';'
+
+    ';'  shift, and go to state 312
+
+
+State 309
+
+   99 stmt: DO stmt WHILE '(' expr ')' . ';'
+
+    ';'  shift, and go to state 313
+
+
+State 310
+
+  100 stmt: FOR '(' for_init opt_expr ';' opt_expr . ')' stmt
+
+    ')'  shift, and go to state 314
+
+
+State 311
+
+   97 stmt: IF '(' expr ')' stmt ELSE . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 315
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 312
+
+   92 local_decl: type_spec declarator '(' params ')' ';' .
+
+    $default  reduce using rule 92 (local_decl)
+
+
+State 313
+
+   99 stmt: DO stmt WHILE '(' expr ')' ';' .
+
+    $default  reduce using rule 99 (stmt)
+
+
+State 314
+
+  100 stmt: FOR '(' for_init opt_expr ';' opt_expr ')' . stmt
+
+    error     shift, and go to state 237
+    BREAK     shift, and go to state 238
+    CASE      shift, and go to state 239
+    CONTINUE  shift, and go to state 240
+    DEFAULT   shift, and go to state 241
+    DO        shift, and go to state 242
+    FOR       shift, and go to state 243
+    GOTO      shift, and go to state 244
+    IF        shift, and go to state 245
+    RETURN    shift, and go to state 246
+    SIZEOF    shift, and go to state 81
+    SWITCH    shift, and go to state 247
+    WHILE     shift, and go to state 248
+    ID        shift, and go to state 249
+    INTLIT    shift, and go to state 83
+    FLOATLIT  shift, and go to state 84
+    CHARLIT   shift, and go to state 85
+    STRLIT    shift, and go to state 86
+    INC       shift, and go to state 87
+    DEC       shift, and go to state 88
+    ';'       shift, and go to state 250
+    '('       shift, and go to state 89
+    '{'       shift, and go to state 170
+    '*'       shift, and go to state 90
+    '&'       shift, and go to state 91
+    '+'       shift, and go to state 92
+    '-'       shift, and go to state 93
+    '!'       shift, and go to state 94
+    '~'       shift, and go to state 95
+
+    block         go to state 253
+    stmt          go to state 316
+    expr          go to state 257
+    assign_expr   go to state 138
+    cond_expr     go to state 124
+    lor_expr      go to state 97
+    land_expr     go to state 98
+    bor_expr      go to state 99
+    bxor_expr     go to state 100
+    band_expr     go to state 101
+    eq_expr       go to state 102
+    rel_expr      go to state 103
+    shift_expr    go to state 104
+    add_expr      go to state 105
+    mul_expr      go to state 106
+    cast_expr     go to state 107
+    unary_expr    go to state 108
+    unary_op      go to state 109
+    postfix_expr  go to state 110
+    primary       go to state 111
+    str_list      go to state 112
+
+
+State 315
+
+   97 stmt: IF '(' expr ')' stmt ELSE stmt .
+
+    $default  reduce using rule 97 (stmt)
+
+
+State 316
+
+  100 stmt: FOR '(' for_init opt_expr ';' opt_expr ')' stmt .
+
+    $default  reduce using rule 100 (stmt)
