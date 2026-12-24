@@ -1,0 +1,30 @@
+flowchart LR
+  subgraph E1["Engine 1 · Front End"]
+    direction TB
+    SRC[".c source files"] --> PP["Preprocessor<br/>macros, conditionals, includes"]
+    PP --> LEX["Lexer<br/>hand-written DFA or Flex"]
+    LEX --> PAR["Parser<br/>recursive descent LL(2) or Bison LALR(1)"]
+    PAR --> AST["Abstract syntax tree"]
+    AST --> SEM["Semantic analysis<br/>C type system, scoped hash tables"]
+    SEM --> IRG["IR generator<br/>three-address code"]
+  end
+  subgraph E2["Engine 2 · Optimizer"]
+    direction TB
+    CFG["CFG and liveness"] --> OPT["5 passes to a fixed point"]
+  end
+  subgraph E3["Engine 3 · Code Generation"]
+    direction TB
+    RA["Register allocation<br/>graph colouring or linear scan"] --> ISEL["Instruction selection<br/>RISC-V assembly x.s"]
+    ISEL --> ASM["Two-pass assembler<br/>ELF object x.o"]
+  end
+  subgraph E4["Engine 4 · Linker, Loader, Execution"]
+    direction TB
+    LNK["Static linker<br/>crt0.o + x.o + libc.a = a.out"] --> LDR["Loader<br/>segments, stack, sp, pc"]
+    LDR --> CPU["RV32IMF CPU<br/>fetch, decode, execute, pipeline model"]
+  end
+  IRG --> CFG
+  OPT --> RA
+  ASM --> LNK
+  OPT -.-> VM["TAC interpreter<br/>reference run"]
+  CPU -.-> CHK{"Same output and exit code?"}
+  VM -.-> CHK
