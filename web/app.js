@@ -26,7 +26,7 @@ const PHASES = [
 
 const S = {
   res: null, grammar: null, examples: [], phase: "lex",
-  mode: "rd", alloc: "gc", K: 6, optimise: true, steps: 2000000, timeMs: 5000, stackKB: 1024,
+  input: "", mode: "rd", alloc: "gc", K: 6, optimise: true, steps: 2000000, timeMs: 5000, stackKB: 1024,
   parseViewSet: false, kpi: null, batch: null, busy: "",
   lr: { i: 0, timer: null, speed: 120, sel: -1 }, parseView: "deriv", lexView: "stream",
   astColl: new Set(), astT: null, symScope: "global", symPick: null,
@@ -51,6 +51,8 @@ function phaseInfo(p) {
                   : "Our hand-coded DFA reads the source one character at a time and always takes the longest match. Every token is stored in our own dynamic array, and one hash table tells keywords from identifiers.";
   }
   if (p.id === "parse") {
+  files: [{ name: "main.c", source: "" }], fileIdx: 0, full: null,
+  asmView: "pass", asmObj: "", linkView: "resolve", relSel: 0, loadView: "steps", loadStep: 0,
     o.tool = yacc ? "Yacc" : "recursive descent";
     o.desc = yacc ? "Bison builds an LALR(1) parser from the grammar in parser.y. See the rightmost derivation of any statement, its parse tree, each grammar rule with its action, and every shift and reduce."
                   : "One C++ function per grammar rule, chosen by looking at the next token. See the leftmost derivation of any statement, its parse tree, the code of every rule, and the parser's calls step by step.";
@@ -136,7 +138,7 @@ function gotoLine(line, col) {
   markSource(line);
 }
 
-src.addEventListener("input", () => { highlight(); scheduleCompile(); });
+src.addEventListener("input", () => { S.files[S.fileIdx].source = src.value; highlight(); scheduleCompile(); });
 src.addEventListener("keydown", (e) => {
   if (e.key === "Tab") {
     e.preventDefault();
@@ -161,32 +163,39 @@ async function api(path, body) {
   if (window.DEMO) return demoApi(path, body);
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
   return r.json();
+    S.files[S.fileIdx].source = src.value;
 }
 function demoApi(path, body) {
   if (path === "/api/grammar") return window.DEMO.grammar;
   if (path === "/api/examples") return window.DEMO.examples;
   if (path === "/api/kpi") return window.DEMO.kpi || { fatal: "The KPI benchmark runs only in the local studio." };
   if (path === "/api/batch") return (window.DEMO.batch || {})[body.mode] || { fatal: "Batch compilation runs only in the local studio." };
-  const hit = window.DEMO.results.find((r) => r.source === body.source && r.K === body.K && r.mode === body.mode && r.alloc === body.alloc)
-    || window.DEMO.results.find((r) => r.source === body.source && r.mode === body.mode && r.K === body.K)
-    || window.DEMO.results.find((r) => r.source === body.source && r.mode === body.mode);
-  if (hit) {
-    const res = JSON.parse(JSON.stringify(hit.result));
-    if (res.sharedFront) {   // the preview stores the front end once per mode
-      const base = window.DEMO.results.find((r) => r.source === body.source && r.mode === body.mode && !r.result.sharedFront);
-      if (base) for (const k in base.result) if (!(k in res)) res[k] = JSON.parse(JSON.stringify(base.result[k]));
-    }
+  const key = JSON.stringify(body.files.map((f) => [f.name, f.source]));
+  const same = (r) => JSON.stringify(r.files) === key;
+  const R = window.DEMO.results;
+  const hit = R.find((r) => same(r) && r.K === body.K && r.mode === body.mode && r.alloc === body.alloc)
+    || R.find((r) => same(r) && r.mode === body.mode && r.K === body.K)
+    || R.find((r) => same(r) && r.mode === body.mode);
+  const fill = (res, r0) => {   // the preview stores the front end once per mode, and crt0.o / libc.a once
+    if (res.objects && !res.runtime && window.DEMO.runtime) res.runtime = JSON.parse(JSON.stringify(window.DEMO.runtime));
+    if (!res.sharedFront) return res;
+    const base = R.find((r) => same(r) && r.mode === r0.mode && !r.result.sharedFront);
+    if (!base) return res;
+    for (const k in base.result) if (!(k in res)) res[k] = JSON.parse(JSON.stringify(base.result[k]));
+    if (res.modules && base.result.modules) res.modules.forEach((m, i) => { for (const k in base.result.modules[i]) if (!(k in m)) m[k] = JSON.parse(JSON.stringify(base.result.modules[i][k])); });
     return res;
-  }
-  const any = window.DEMO.results.find((r) => r.source === body.source);
-  if (any) return JSON.parse(JSON.stringify(any.result));
+  };
+  if (hit) return fill(JSON.parse(JSON.stringify(hit.result)), hit);
+  const any = R.find((r) => same(r));
+  if (any) return fill(JSON.parse(JSON.stringify(any.result)), any);
   return { demoMiss: true };
 }
 
 let compileSeq = 0;
 async function compile() {
   const seq = ++compileSeq;
-  const body = { source: src.value, mode: S.mode, alloc: S.alloc, K: S.K, optimise: S.optimise, steps: S.steps, timeMs: S.timeMs, stackKB: S.stackKB };
+  const files = S.files.map((f) => ({ name: f.name, source: f.source }));
+  const body = { files, input: S.input, mode: S.mode, alloc: S.alloc, K: S.K, optimise: S.optimise, steps: S.steps, timeMs: S.timeMs, stackKB: S.stackKB };
   $("#compileBtn").disabled = true;
   try {
     const res = await api("/api/compile", body);
@@ -195,18 +204,102 @@ async function compile() {
       $("#diag").innerHTML = `<div class="d-item warning" style="grid-template-columns:1fr"><span>This online preview shows the example programs only, so your edit was not compiled. Run the studio on your computer (python server.py) to compile any program.</span></div>`;
       return;
     }
-    const changed = S.lastSrc !== src.value || S.lastMode !== S.mode;
-    S.lastSrc = src.value;
-    S.lastMode = S.mode;
-    S.res = res;
-    if (changed) { S.simI = 0; S.mcSel = 0; stopSim(); S.lr.i = 0; S.astColl.clear(); S.treeT = {}; S.cstColl = new Set(); S.stmtSel = null; S.passIdx = 0; S.cfgSel = 0; S.symPick = null; stopLR(); }
-    if (!res.fatal && res.parse) S.lr.i = Math.min(S.lr.i, res.parse.steps.length - 1);
+    const sig = JSON.stringify(files) + S.mode + S.input;
+    const changed = S.lastSrc !== sig;
+    S.lastSrc = sig;
+    S.full = res;
+    if (changed) { S.simI = 0; S.mcSel = 0; stopSim(); S.lr.i = 0; S.astColl.clear(); S.treeT = {}; S.cstColl = new Set(); S.stmtSel = null; S.passIdx = 0; S.cfgSel = 0; S.symPick = null; S.relSel = 0; S.loadStep = 0; stopLR(); }
+    compose();
+    if (!res.fatal && S.res.parse) S.lr.i = Math.min(S.lr.i, S.res.parse.steps.length - 1);
+    renderFileTabs();
     renderRail(true);
+/* ============================== source files ============================== */
+// The program may consist of several .c files. Each one is compiled and
+// assembled on its own (stage 1 shows the file in the selected tab); the
+// linker then joins all the object files.
+function curFile() { return S.files[S.fileIdx] || S.files[0]; }
+function renderFileTabs() {
+  const el = $("#fileTabs");
+  const errs = new Set((S.full?.diagnostics || []).filter((d) => d.severity === "error" && d.file).map((d) => d.file));
+  el.innerHTML = S.files.map((f, i) => `<div class="ftab ${i === S.fileIdx ? "on" : ""} ${errs.has(f.name) ? "err" : ""}" data-i="${i}" data-tip="${i === S.fileIdx ? "Double-click to rename" : "Show " + esc(f.name)}"><span class="fn">${esc(f.name)}</span>${S.files.length > 1 ? `<button class="x" data-x="${i}" aria-label="Remove ${esc(f.name)}">×</button>` : ""}</div>`).join("") +
+    `<button class="ftab-add" id="addFile" data-tip="Add another C file: it is compiled separately and joined by the linker">+ file</button>`;
+  el.querySelectorAll(".ftab").forEach((t) => {
+    t.addEventListener("click", (e) => { if (e.target.closest(".x") || e.target.tagName === "INPUT") return; selectFile(+t.dataset.i); });
+    t.addEventListener("dblclick", () => renameFile(+t.dataset.i, t));
+  });
+  el.querySelectorAll(".x").forEach((b) => b.addEventListener("click", () => {
+    const i = +b.dataset.x;
+    S.files.splice(i, 1);
+    S.fileIdx = Math.min(S.fileIdx > i ? S.fileIdx - 1 : S.fileIdx, S.files.length - 1);
+    showFile(); compile();
+  }));
+  $("#addFile").onclick = () => {
+    let n = 1; while (S.files.some((f) => f.name === `util${n > 1 ? n : ""}.c`)) n++;
+    const name = `util${n > 1 ? n : ""}.c`;
+    S.files.push({ name, source: `// ${name} - compiled on its own, then linked with the other files.\n// Declare its functions in main.c, for example:  int twice(int x);\nint twice(int x) {\n    return 2 * x;\n}\n` });
+    S.fileIdx = S.files.length - 1;
+    showFile(); compile();
+  };
+}
+function renameFile(i, tab) {
+  const f = S.files[i];
+  const sp = tab.querySelector(".fn");
+  const inp = document.createElement("input");
+  inp.value = f.name;
+  sp.replaceWith(inp);
+  inp.focus(); inp.select();
+  let done = false;
+  const commit = (ok) => {
+    if (done) return; done = true;
+    let v = inp.value.trim();
+    if (ok && v && v !== f.name) {
+      if (!/\.c$/.test(v)) v += ".c";
+      if (/^[A-Za-z_][A-Za-z0-9_]{0,40}\.c$/.test(v) && !S.files.some((g) => g.name === v)) { f.name = v; compile(); }
+    }
+    renderFileTabs();
+  };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") commit(true); if (e.key === "Escape") commit(false); });
+  inp.addEventListener("blur", () => commit(true));
+}
+function showFile() {
+  src.value = curFile().source;
+  S.markLine = 0; S.markTok = null;
+  renderFileTabs();
+  highlight();
+}
+function selectFile(i) {
+  if (i === S.fileIdx) return;
+  S.fileIdx = i;
+  S.asmObj = "";
+  S.lr.i = 0; S.astColl.clear(); S.treeT = {}; S.cstColl = new Set(); S.stmtSel = null; S.passIdx = 0; S.cfgSel = 0; S.symPick = null; stopLR();
+  S.fn = {};
+  compose();
+  showFile();
+  renderRail(false); renderDiag(); renderPhase();
+}
+// S.full is the answer for the whole program; S.res is what the views read:
+// the compiler phases of the selected file + the program-wide stages.
+function compose() {
+  const F = S.full;
+  if (!F || F.fatal || F.demoMiss) { S.res = F; return; }
+  const mods = F.modules && F.modules.length ? F.modules : null;
+  const name = curFile().name;
+  const m = mods ? (mods.find((x) => x.file === name) || mods[S.fileIdx] || mods[0]) : null;
+  const R = m ? { ...F, ...m, kpi: { ...F.kpi, ...m.kpi }, timing: { ...F.timing, ...m.timing } } : { ...F };
+  R.progStop = F.stoppedAt || "";
+  R.stoppedAt = m ? (m.stoppedAt || "") : (COMPILE_STOPS.includes(F.stoppedAt) ? F.stoppedAt : "");
+  R.allDiagnostics = F.diagnostics || [];
+  R.diagnostics = R.allDiagnostics.filter((d) => !d.file || d.file === name);
+  R.fileName = name;
+  S.res = R;
+}
+
     renderDiag();
     highlight();
     renderPhase();
   } catch (err) {
-    S.res = { fatal: "No answer from the compiler server. If the terminal window running run.bat is closed, start it again; otherwise look in that window for the error message." };
+    console.error(err);
+    S.full = S.res = { fatal: "Compiler server unavailable. Check the terminal or restart with ./run.sh or run.bat." };
     renderRail(false); renderPhase();
   } finally {
     $("#compileBtn").disabled = false;
@@ -285,15 +378,16 @@ function renderDiag() {
   const el = $("#diag");
   const r = S.res;
   if (!r || r.fatal) { el.innerHTML = ""; return; }
-  const ds = r.diagnostics || [];
-  if (!ds.length) { el.innerHTML = `<div class="d-ok">No errors or warnings. All ${PHASES.length - 1} phases ran.</div>`; return; }
+  const rank = { error: 0, warning: 1 };
+  const ds = (r.allDiagnostics || []).map((d, i) => [d, i]).sort((a, b) => (rank[a[0].severity] ?? 2) - (rank[b[0].severity] ?? 2) || a[1] - b[1]).map((x) => x[0]);
+  const multi = S.files.length > 1;
+  if (!ds.length) { el.innerHTML = `<div class="d-ok">No errors or warnings: compiled, assembled, linked, loaded and run.</div>`; return; }
   el.innerHTML = ds.map((d, i) => `<div class="d-item ${d.severity}" data-i="${i}">
-      <span class="ph-tag">${esc(d.phase)}</span><span class="loc">${d.line ? d.line + ":" + d.col : "—"}</span><span>${esc(d.msg)}</span></div>`).join("");
+      <span class="ph-tag">${esc(d.phase)}</span><span class="loc">${multi && d.file ? `<span class="fl">${esc(d.file)}</span> ` : ""}${d.line ? d.line + ":" + d.col : "—"}</span><span>${esc(d.msg)}</span></div>`).join("");
   el.querySelectorAll(".d-item").forEach((x) => x.addEventListener("click", () => {
     const d = ds[+x.dataset.i];
     if (d.line) gotoLine(d.line, d.col);
-    const map = { lexical: "lex", syntax: "parse", semantic: "sem", codegen: "gen", runtime: "run", driver: "parse" };
-    if (map[d.phase]) setPhase(map[d.phase]);
+    if (DIAG_PHASE[d.phase]) setPhase(DIAG_PHASE[d.phase]);
   }));
 }
 
@@ -347,6 +441,10 @@ function drawTree(host, root, cfg) {
     if (n._w > total) {
       const shift = (n._w - total) / 2;
       const move = (m) => { m._x += shift; kidsOf(m).forEach(move); };
+    if (d.file && d.file !== curFile().name) {
+      const i = S.files.findIndex((f) => f.name === d.file);
+      if (i >= 0) selectFile(i);
+    }
       kids.forEach(move);
       total = n._w;
     }
@@ -1423,7 +1521,7 @@ $("#themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme =
 $("#compileBtn").onclick = compile;
 $("#exampleSel").onchange = (e) => {
   const ex = S.examples[+e.target.value];
-  if (ex) { src.value = ex.source; highlight(); compile(); }
+  if (ex) { loadExample(ex); compile(); }
 };
 
 function renderModeSeg() {
@@ -1442,8 +1540,20 @@ function renderModeSeg() {
   try {
     [S.grammar, S.examples] = await Promise.all([api("/api/grammar"), api("/api/examples")]);
   } catch (e) { S.examples = []; }
-  $("#exampleSel").innerHTML = S.examples.map((x, i) => `<option value="${i}">${esc(x.title)}</option>`).join("");
-  src.value = S.examples[0]?.source || "int main() {\n    printf(\"hello\\n\");\n    return 0;\n}\n";
-  highlight();
+  $("#exampleSel").innerHTML = S.examples.map((x, i) => `<option value="${i}">${x.files && x.files.length > 1 ? "[" + x.files.length + " files] " : ""}${esc(x.title)}</option>`).join("");
+  if (S.examples[0]) loadExample(S.examples[0]);
+  else { S.files = [{ name: "main.c", source: "int main() {\n    printf(\"hello\\n\");\n    return 0;\n}\n" }]; showFile(); }
   compile();
 })();
+function updateStdinLabel() {
+  const n = S.input ? S.input.split("\n").filter((x) => x.length).length : 0;
+  $("#stdinInfo").textContent = n ? `${n} line${n > 1 ? "s" : ""}` : "empty";
+}
+$("#stdin").addEventListener("input", (e) => { S.input = e.target.value; updateStdinLabel(); scheduleCompile(); });
+function loadExample(ex) {
+  S.files = (ex.files && ex.files.length ? ex.files : [{ name: "main.c", source: ex.source }]).map((f) => ({ name: f.name, source: f.source }));
+  S.fileIdx = 0; S.asmObj = "";
+  S.input = ex.input || "";
+  const si = $("#stdin"); if (si) { si.value = S.input; $("#stdinBox").open = !!S.input; updateStdinLabel(); }
+  showFile();
+}

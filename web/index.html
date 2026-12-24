@@ -45,6 +45,7 @@
       <label class="toggle" title="Recompile as you type"><input type="checkbox" id="liveChk" checked><span>Live</span></label>
       <button class="btn primary" id="compileBtn"><kbd>Ctrl</kbd><kbd>Enter</kbd> Compile</button>
     </div>
+    <div class="file-tabs" id="fileTabs" aria-label="Source files"></div>
     <div class="editor" id="editor">
       <div class="gutter" id="gutter"></div>
       <div class="code-wrap">
@@ -52,6 +53,10 @@
         <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="C source code"></textarea>
       </div>
     </div>
+    <details class="stdin" id="stdinBox">
+      <summary>Program input <span class="note">(what scanf and getchar read)</span><span class="si" id="stdinInfo">empty</span></summary>
+      <textarea id="stdin" spellcheck="false" placeholder="Type the input here, e.g.&#10;5&#10;3 9 -2 7 4" aria-label="Program input"></textarea>
+    </details>
     <div class="diag" id="diag"></div>
   </section>
 
