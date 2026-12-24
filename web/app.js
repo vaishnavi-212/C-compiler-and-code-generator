@@ -1758,7 +1758,7 @@ const FNM = ["ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1
 const hex32 = (v) => "0x" + ((v >>> 0).toString(16)).padStart(8, "0");
 function simState(RV, upto) {
   const x = new Array(32).fill(0), f = new Array(32).fill(0);
-  x[2] = RV.stackTop; x[3] = RV.dataBase + 0x8000;
+  x[2] = RV.stackTop;   // the loader sets sp; gp is set by crt0's first instructions
   const tr = RV.trace;
   for (let i = 0; i <= upto && i < tr.length; i++) {
     const [, w, v] = tr[i];
@@ -1781,7 +1781,7 @@ function viewRun(p, body, r) {
   bindSeg($("#phaseHead"), "simv", (v) => { S.simView = v; stopSim(); renderPhase(); });
   if (!RV || !RV.program) { body.innerHTML = `<div class="fatal">${esc(R?.error || "The simulator did not run.")}</div>`; return; }
   const stats = `<div class="stats">${stat(RV.steps.toLocaleString(), "instructions retired")}${stat(RV.cycles.toLocaleString(), "clock cycles")}${stat((+RV.cpi).toFixed(2), "CPI")}${stat(RV.stalls.toLocaleString(), "load-use stalls")}${stat(RV.flushes.toLocaleString(), "flushed slots")}${stat(R.error ? "stopped" : R.exit, R.error ? "result" : "exit code")}</div>`;
-  const consoleHtml = `<div class="console"><span class="prompt">$ riscv-sim program.s</span>\n${esc(R.output)}${R.error ? `\n<span class="rerr">runtime error: ${esc(R.error)}</span>` : `\n<span class="exit">[exited with code ${R.exit} after ${RV.steps.toLocaleString()} instructions, ${RV.cycles.toLocaleString()} cycles]</span>`}</div>`;
+  const consoleHtml = `<div class="console"><span class="prompt">$ ./a.out</span>\n${esc(R.output)}${R.error ? `\n<span class="rerr">runtime error: ${esc(R.error)}</span>` : `\n<span class="exit">[exited with code ${R.exit} after ${RV.steps.toLocaleString()} instructions, ${RV.cycles.toLocaleString()} cycles]</span>`}</div>`;
   if ((S.simView || "step") === "out") {
     const mix = RV.mix, tot = Math.max(1, Object.values(mix).reduce((a, b) => a + b, 0));
     const mixC = { alu: "--p-gen", "mul/div": "--p-sem", load: "--p-cfg", store: "--p-ir", branch: "--p-opt", jump: "--p-parse", float: "--p-lex", system: "--faint" };
@@ -1843,7 +1843,7 @@ function viewRun(p, body, r) {
   regs += `</div>`;
   const usedF = st.f.map((val, k) => [k, val]).filter(([k, val]) => val !== 0 || prev.f[k] !== 0);
   if (usedF.length) regs += `<div class="regfile" style="margin-top:6px">${usedF.map(([k, val]) => `<div class="rg ${st.f[k] !== prev.f[k] ? "chg" : ""}"><span>${FNM[k]}</span><code>${(+val).toPrecision(6).replace(/\.?0+$/, "")}</code></div>`).join("")}</div>`;
-  h += `<div class="grid2" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)"><div class="box"><div class="bh">Program memory <span class="note" style="font-weight:400;margin-left:auto">.text at 0x00400000</span></div>${list}</div>
+  h += `<div class="grid2" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)"><div class="box"><div class="bh">Text segment <span class="note" style="font-weight:400;margin-left:auto">as loaded from a.out</span></div>${list}</div>
         <div class="box"><div class="bh">Register file <span class="note" style="font-weight:400;margin-left:auto">after this instruction</span></div><div class="bb">${regs}</div></div></div>`;
   // pipeline
   const P = RV.pipe;
@@ -1879,18 +1879,19 @@ function viewRun(p, body, r) {
   $("#smRange").oninput = (e) => go(+e.target.value);
   $("#smSpeed").onchange = (e) => { S.simSpeed = +e.target.value; if (S.simTimer) { stopSim(); playSim(n); } };
   $("#smPlay").onclick = () => { if (S.simTimer) { stopSim(); renderPhase(); } else playSim(n); };
-  const pcEl = body.querySelector(".ln.pc");
-  if (pcEl && ins.l) {
-    const srcLine = (r.asm.text.split("\n").slice(0, ins.l).reverse().find((l) => /^\s*# /.test(l)) || "");
-    pcEl.dataset.tip = srcLine.trim().replace(/^# /, "from TAC: ");
-  }
 }
 function stopSim() { if (S.simTimer) { clearInterval(S.simTimer); S.simTimer = null; } }
+  const dec = decodeWord(ins.h, ins.f);
+  h += `<div class="fde" style="grid-template-columns:minmax(0,.7fr) minmax(0,1.6fr) minmax(0,.8fr)">
+      <div class="box" style="--h:var(--p-lex)"><div class="bh"><span class="n">IF</span> Fetch</div><div class="bb"><div class="note">pc = ${hex32(ins.a)}</div><div class="big">${ins.h}</div><div class="note">the 32-bit word at pc in the text segment${ins.obj ? ` (from ${esc(ins.obj)})` : ""}; then pc + 4</div></div></div>
+      <div class="box" style="--h:var(--p-parse)"><div class="bh"><span class="n">ID</span> Decode: the opcode says ${ins.f}-type</div><div class="bb">${bitFields(ins.h, ins.f)}<div class="dec">${dec.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div></div></div>
+      <div class="box" style="--h:var(--p-ir)"><div class="bh"><span class="n">EX</span> Execute</div><div class="bb"><div style="font:700 13.5px var(--mono)">${asmHtml(ins.t)}</div><div class="note" style="margin-top:6px">${esc(eff || "no register or memory change")}</div></div></div></div>`;
 function playSim(n) {
   if ((S.simI || 0) >= n - 1) S.simI = 0;
   S.simTimer = setInterval(() => {
     if (S.simI >= n - 1 || S.phase !== "run") { stopSim(); renderPhase(); return; }
     S.simI++; renderPhase();
+    if (x.obj && (j === lo || RV.program[j - 1].obj !== x.obj)) list += `<div class="ln objh"><span class="no"></span><span class="tx">── ${esc(x.obj)}</span><span></span></div>`;
   }, S.simSpeed || 120);
   renderPhase();
 }
@@ -1900,37 +1901,45 @@ function viewReport(p, body, r) {
   head(p);
   const k = r.kpi || {}, t = r.timing || {};
   const G = S.grammar || { rules: [], states: {} };
-  const ran = PHASES.slice(0, 9).filter((x) => phaseStatus(x.id) === "done").length;
+  const ran = PHASES.filter((x) => x.id !== "rep" && phaseStatus(x.id) === "done").length;
+  const L = r.link || {}, LS = L.stats || {};
   const liveIt = (r.cfg || []).reduce((a, f) => a + f.iterations, 0);
-  const diag = (ph, sev = "error") => (r.diagnostics || []).filter((d) => d.phase === ph && d.severity === sev).length;
+  const diag = (ph, sev = "error") => (r.allDiagnostics || []).filter((d) => d.phase === ph && d.severity === sev).length;
   const row = (a, b) => `<div>${a}</div><div>${b}</div>`;
   const tokPerMs = t.lex ? (k.tokens / t.lex).toFixed(0) : "—";
   const eng = (name, h, sub, rows) => `<div class="engine" style="--h:var(${h})"><h4>${name}</h4><p>${sub}</p><div class="kpi">${rows}</div></div>`;
   let h = `<div class="engine-grid">`;
-  h += eng("Compiler Design Engine", "--p-lex", "The phases of the compiler and what each produced",
-    row("Phases completed", `${ran} of 9`) + row("Tokens", k.tokens) + row("Grammar rules / LALR(1) states", `${G.rules.length - 1} / ${Object.keys(G.states).length}`) +
-    row("Parser conflicts", "0") + row("AST nodes", k.astNodes) + row("Symbols", k.symbols ?? "—") + row("TAC instructions", k.irBefore ?? "—") + row("RISC-V instructions (RV32IMF)", k.asmInstructions ?? "—") +
-    row("Retired / cycles / CPI", k.rvRetired != null ? `${k.rvRetired.toLocaleString()} / ${k.rvCycles.toLocaleString()} / ${(+k.cpi).toFixed(2)}` : "—"));
-  h += eng("DAA Engine", "--p-opt", "Algorithms inside the compiler and how well they performed",
-    row("Scanner throughput", `${tokPerMs} tokens/ms`) + row("Parser steps per token", k.tokens ? ((k.shifts + k.reductions) / k.tokens).toFixed(2) : "—") +
-    row("Hash probes per lookup", k.avgProbes != null ? (+k.avgProbes).toFixed(2) : "—") + row("Liveness iterations to converge", r.cfg ? liveIt : "—") +
-    row("Optimiser rounds", r.opt ? r.opt.rounds : "—") + row("Code size reduction", k.irBefore ? `${(+k.irReduction).toFixed(1)}%` : "—") +
-    row(`Spills with K = ${r.K}`, k.spills ?? "—") + row("Pipeline stalls / flushed slots", k.stalls != null ? `${k.stalls} / ${k.flushes}` : "—"));
-  h += eng("OSPP Engine", "--p-run", "Process isolation and resource limits around compilation and execution",
-    row("Runs in", "separate child process") + row("Process wall time", r.process ? fmtMs(r.process.wallMs) : "—") + row("Process time limit", "10 s") +
-    row("RISC-V instructions executed", r.run ? (+r.run.steps).toLocaleString() : "—") + row("Instruction limit", r.run ? r.run.limit.toLocaleString() : "—") +
+  h += eng("1 · Front End", "--p-sem", "Preprocessor, lexer, parser, AST, semantic analysis and intermediate code",
+    row("Macros / expansions", `${(P.macros || []).filter((m) => !m.builtin).length} / ${P.expansions || 0}`) + row("Tokens", k.tokens) + row("Scanner throughput", `${tokPerMs} tokens/ms`) +
+    row("Front end", r.mode === "yacc" ? "Flex + Bison LALR(1)" : "hand-written DFA + recursive descent") +
+    row(r.mode === "yacc" ? "Grammar rules / LALR(1) states" : "LL rules / rule calls", r.mode === "yacc" ? `${G.rules.length - 1} / ${Object.keys(G.states).length}` : `${(G.rd?.rules || []).length || "—"} / ${k.calls ?? "—"}`) +
+    row("AST nodes", k.astNodes) + row("Symbols / hash probes per lookup", `${k.symbols ?? "—"} / ${k.avgProbes != null ? (+k.avgProbes).toFixed(2) : "—"}`) +
+    row("Type checks / implicit casts", `${k.typeChecks ?? "—"} / ${k.implicitCasts ?? "—"}`) + row("TAC instructions", k.irBefore ?? "—"));
+  h += eng("2 · Optimizer", "--p-opt", "Control-flow graph, liveness and the optimisation passes",
+    row("Basic blocks", r.cfg ? r.cfg.reduce((a, f) => a + f.blocks.length, 0) : "—") + row("Liveness iterations to converge", r.cfg ? liveIt : "—") +
+    row("Optimiser rounds", r.opt ? r.opt.rounds : "—") + row("TAC before → after", k.irBefore ? `${k.irBefore} → ${k.irAfter}` : "—") +
+    row("Code size reduction", k.irBefore ? `${(+k.irReduction).toFixed(1)}%` : "—") + row("Behaviour preserved", r.run ? (r.run.optimiserPreserved ? "yes (checked by running both)" : "NO") : "—"));
+  h += eng("3 · Code Generation", "--p-gen", "Register allocation, RISC-V instruction selection and the assembler",
+    row("Register allocator", r.asm ? r.asm.allocator : "—") + row(`Spills with K = ${r.K}`, k.spills ?? "—") +
+    row("Assembly instructions", k.asmInstructions ?? "—") + row("Object files / bytes", r.objects ? `${r.objects.length} / ${objB.toLocaleString()} B` : "—"));
+  h += eng("4 · Linker · Loader · Execution", "--p-link", "Linking with crt0.o and libc.a, loading into memory, running on the RV72IMF CPU",
+    row("Objects linked / relocations", L.ok ? `${(L.inputs || []).length} / ${LS.relocations}` : "—") + row("Executable a.out", L.ok ? `${L.exeBytes} B, entry ${hx(L.entry || 0, 8)}` : "—") +
+    row("Retired / cycles / CPI", k.rvRetired != null ? `${k.rvRetired.toLocaleString()} / ${k.rvCycles.toLocaleString()} / ${(+k.cpi).toFixed(2)}` : "—") +
+    row("Pipeline stalls / flushed slots", k.stalls != null ? `${k.stalls} / ${k.flushes}` : "—") +
+    row("RISC-V output = TAC output", r.run ? (r.run.outputMatches ? "yes" : "no") : "—") +
     row("Guard triggered", r.run ? (r.run.error ? "yes, run stopped safely" : "no") : "—"));
-  h += eng("Trace & Diagnostics Engine", "--p-sem", "Errors and warnings by phase, and where time was spent",
-    row("Lexical errors", diag("lexical")) + row("Syntax errors (recovered)", diag("syntax")) + row("Semantic errors", diag("semantic")) +
-    row("Runtime errors", diag("runtime")) + row("Warnings", k.warnings) + row("Stopped at", r.stoppedAt ? r.stoppedAt + " analysis" : "completed"));
+  h += eng("Diagnostics (all engines)", "--p-rep", "Every error and warning, by phase",
+    row("Preprocessor / lexical / syntax", `${diag("preprocessor")} / ${diag("lexical")} / ${diag("syntax")}`) + row("Semantic errors", diag("semantic")) +
+    row("Assembler / linker / loader errors", `${diag("assembler")} / ${diag("linker")} / ${diag("loader")}`) +
+    row("Runtime errors", diag("runtime")) + row("Warnings", k.warnings) + row("Stopped at", r.progStop ? r.progStop + " stage" : "completed"));
   h += `</div><div class="h3" style="margin-top:20px">Time per phase</div>`;
-  const tp = [["lex", "Lexer", "--p-lex"], ["parse", "Parser", "--p-parse"], ["semantic", "Semantic", "--p-sem"], ["ir", "IR", "--p-ir"], ["cfg", "CFG", "--p-cfg"], ["opt", "Optimiser", "--p-opt"], ["codegen", "RISC-V codegen", "--p-gen"], ["run", "Assemble + simulate", "--p-run"]];
+  const tp = [["preprocess", "Preprocessor", "--p-pre"], ["lex", "Lexer", "--p-lex"], ["parse", "Parser", "--p-parse"], ["semantic", "Semantic", "--p-sem"], ["ir", "IR", "--p-ir"], ["cfg", "CFG", "--p-cfg"], ["opt", "Optimiser", "--p-opt"], ["codegen", "RISC-V codegen", "--p-gen"], ["assemble", "Assembler", "--p-asm"], ["link", "Linker", "--p-link"], ["load", "Loader", "--p-load"], ["run", "Execution", "--p-run"]];
   const mx = Math.max(0.001, ...tp.map(([key]) => t[key] || 0));
   tp.forEach(([key, nm, c]) => { if (t[key] != null) h += `<div class="tbar"><span>${nm}</span><span class="tr"><i style="width:${(100 * t[key]) / mx}%;background:var(${c})"></i></span><span class="v">${fmtMs(t[key])}</span></div>`; });
-  h += `<p class="note">Total inside the compiler: ${fmtMs(t.total)}. Parser time includes recording the trace shown in the Parser view.</p>`;
+  h += `<p class="note">Total inside the compiler: ${fmtMs(t.total)}.${S.files.length > 1 ? ` Compiler phases are shown for ${esc(r.fileName)}; assembler time covers every object file.` : ""} Parser time includes recording the trace shown in the Parser view.</p>`;
   // ---- KPI benchmark and batch compilation (run on demand) ----
-  h += `<div class="h3" style="margin-top:22px">Requirement KPIs (NFR-01 to NFR-08)</div>
-    <p class="note" style="margin-top:0">Runs the benchmark suite inside the compiler: scaling, a 1,000-line program, optimisation on the examples, runaway programs, parallel batch compilation, diagnostics, and both front ends compared.</p>
+  h += `<div class="h3" style="margin-top:22px">Requirement KPIs (NFR-01 to NFR-08, FR-09, FR-15 to FR-17)</div>
+    <p class="note" style="margin-top:0">Runs the benchmark suite inside the compiler: scaling, a 1,000-line program, optimisation on the examples, runaway programs, parallel batch compilation, diagnostics, both front ends compared, separate compilation with linking, 30 real C programs checked against gcc, and 120 deliberately broken programs that must never crash the compiler.</p>
     <button class="btn primary" id="kpiBtn" ${S.busy ? "disabled" : ""}>${S.busy === "kpi" ? "Running…" : "Run KPI benchmark"}</button>`;
   if (S.kpi) {
     if (S.kpi.fatal) h += `<div class="fatal" style="margin-top:10px">${esc(S.kpi.fatal)}</div>`;
@@ -1967,6 +1976,8 @@ document.addEventListener("mouseover", (e) => {
   tip.classList.add("show");
 });
 document.addEventListener("mousemove", (e) => {
+  const P = r.preprocess || {};
+  const objB = (r.objects || []).reduce((a, o) => a + (o.elfBytes || 0), 0);
   if (!tip.classList.contains("show")) return;
   const x = Math.min(window.innerWidth - tip.offsetWidth - 10, e.clientX + 14);
   const y = e.clientY + 18 + tip.offsetHeight > window.innerHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 18;
