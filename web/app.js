@@ -1060,6 +1060,15 @@ function viewCFG(p, body, r) {
   let y = 16;
   const pos = B.map((b) => { const hgt = 28 + b.instrs.length * LH + 6; const o = { y, h: hgt }; y += hgt + 34; return o; });
   const left = 70, total = y;
+  if ((sy.records || []).length) {
+    h += `<div class="h3">Struct and union layouts</div><div class="grid2" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">`;
+    sy.records.forEach((rc) => {
+      h += `<div class="box" data-l="${rc.line}"><div class="bh"><code>${esc(rc.name)}</code><span class="note" style="font-weight:400;margin-left:auto">${rc.size} bytes, align ${rc.align}</span></div><div class="bb"><div class="layout">`;
+      rc.fields.forEach((f) => { h += `<div class="lf" style="flex:${Math.max(1, f.size)}" data-tip="${esc(f.type)} ${esc(f.name)}: offset ${f.offset}, ${f.size} bytes"><b>${esc(f.name)}</b><small>+${f.offset}</small></div>`; });
+      h += `</div><table class="t" style="margin-top:8px"><tbody>${rc.fields.map((f) => `<tr><td><code>${esc(f.name)}</code></td><td class="m">${esc(f.type)}</td><td class="m">offset ${f.offset}</td><td class="m">${f.size} B</td></tr>`).join("")}</tbody></table></div></div>`;
+    });
+    h += `</div>`;
+  }
   let lanesR = 0, lanesL = 0, edges = "";
   B.forEach((b, i) => {
     b.succ.forEach((j) => {
@@ -1073,6 +1082,28 @@ function viewCFG(p, body, r) {
         const lx = left - 16 - 14 * lanesL++;
         edges += `<path class="e-back" fill="none" d="M${left},${a.y + a.h - 10} C${lx},${a.y + a.h - 10} ${lx},${a.y + a.h - 10} ${lx},${a.y + a.h - 24} L${lx},${c.y + 26} C${lx},${c.y + 14} ${lx},${c.y + 14} ${left - 2},${c.y + 14}" marker-end="url(#arB)"/>`;
       }
+/* ---------- 0. Preprocessor ---------- */
+function viewPre(p, body, r) {
+  head(p);
+  const P = r.preprocess || { macros: [] };
+  const user = P.macros.filter((m) => !m.builtin), used = P.macros.filter((m) => m.builtin);
+  const pd = (r.diagnostics || []).filter((d) => d.phase === "preprocessor");
+  let h = `<div class="stats">${stat(user.length, "macros defined")}${stat(P.expansions || 0, "expansions")}${stat(P.includes || 0, "#include")}${stat(P.conditionals || 0, "#if blocks")}</div>`;
+  if (pd.length) h += `<div class="box" style="margin-bottom:14px">${pd.map((d) => `<div class="d-item ${d.severity}" data-l="${d.line}" style="grid-template-columns:70px 54px 1fr"><span class="ph-tag">${d.severity}</span><span class="loc">${d.line || "—"}</span><span>${esc(d.msg)}</span></div>`).join("")}</div>`;
+  const mrow = (m) => `<tr data-l="${m.line}"><td><code>${esc(m.name)}${m.func ? "(" + esc(m.params.join(", ")) + ")" : ""}</code></td><td class="m">${esc(m.body)}</td><td class="m">${m.builtin ? "built in" : m.line}</td><td class="m">${m.uses}</td></tr>`;
+  h += `<div class="h3">Macro table</div>`;
+  h += user.length || used.length ? `<div class="box scroll"><table class="t"><thead><tr><th>Macro</th><th>Replacement</th><th>Line</th><th>Uses</th></tr></thead><tbody>${[...user, ...used].map(mrow).join("")}</tbody></table></div>`
+    : `<p class="note">This program defines no macros. NULL, EOF, true / false, INT_MAX, RAND_MAX and M_PI are always available.</p>`;
+  const src = curFile().source.split("\n"), out = (P.text || "").split("\n");
+  if (P.changed && P.text) {
+    const rows = [];
+    src.forEach((l, i) => { if (out[i] !== undefined && out[i] !== l) rows.push([i + 1, l, out[i]]); });
+    h += `<div class="h3">Lines changed by the preprocessor</div><p class="note" style="margin-top:0">Same line numbers before and after: an error found later still points at your line.</p><div class="box scroll"><table class="t"><thead><tr><th>Line</th><th>You wrote</th><th>The lexer reads</th></tr></thead><tbody>${rows.slice(0, 300).map(([n, a, b]) => `<tr data-l="${n}"><td class="m">${n}</td><td class="m">${esc(a)}</td><td class="m">${esc(b) || '<span class="note">(switched off by #if)</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+  } else h += `<p class="note">No line was changed: the lexer reads the program exactly as written.</p>`;
+  body.innerHTML = h;
+  body.querySelectorAll("[data-l]").forEach((el) => el.addEventListener("mouseenter", () => +el.dataset.l && markSource(+el.dataset.l)));
+}
+
     });
   });
   const W = left + bw + 40 + 14 * lanesR;
@@ -1174,16 +1205,15 @@ function bitFields(hex, fmt) {
 function viewGen(p, body, r) {
   head(p, `<div class="k-ctl"><label for="kIn">Registers K</label><input type="range" id="kIn" min="2" max="11" value="${Math.min(S.K, 11)}"><b class="mono" id="kOut">${S.K}</b></div>` +
     seg("alloc", [["gc", "Graph colouring"], ["ls", "Linear scan"]], S.alloc) +
-    seg("genv", [["fn", "Assembly"], ["graph", "Interference graph"], ["mc", "Machine code"], ["all", "Whole program"]], S.genView));
+    seg("genv", [["fn", "Assembly"], ["graph", "Interference graph"], ["all", `${esc(baseName(r.fileName))}.s file`]], S.genView));
   bindSeg($("#phaseHead"), "genv", (v) => { S.genView = v; renderPhase(); });
   bindSeg($("#phaseHead"), "alloc", (v) => { S.alloc = v; saveSettings(); compile(); });
   $("#kIn").oninput = (e) => { $("#kOut").textContent = e.target.value; };
   $("#kIn").onchange = (e) => { S.K = +e.target.value; compile(); };
-  const A = r.asm, RV = r.riscv || {};
-  const prog = RV.program || [];
-  const fmtCount = {};
-  prog.forEach((x) => (fmtCount[x.f] = (fmtCount[x.f] || 0) + 1));
-  let h = `<div class="stats">${stat(prog.length, "RV32 instructions")}${stat(prog.length * 4 + " B", "code size")}${stat(A.K, "registers per class")}${stat(A.spills, "values spilled")}${stat(A.functions.reduce((a, f) => a + f.spillLoads + f.spillStores, 0), "spill loads and stores")}${stat(fmtMs(r.timing.codegen), "codegen time")}</div>`;
+  const A = r.asm;
+  if (S.genView === "mc") S.genView = "fn";
+  const asmCount = A.functions.reduce((a, f) => a + f.instructions, 0);
+  let h = `<div class="stats">${stat(asmCount, "assembly instructions")}${stat(A.functions.length, A.functions.length === 1 ? "function" : "functions")}${stat(A.K, "registers per class")}${stat(A.spills, "values spilled")}${stat(A.functions.reduce((a, f) => a + f.spillLoads + f.spillStores, 0), "spill loads and stores")}${stat(fmtMs(r.timing.codegen), "codegen time")}</div>`;
   if (A.error) h += `<div class="fatal" style="margin-bottom:12px">${esc(A.error)}</div>`;
   if (S.genView === "graph") {
     h += fnTabs(A.functions.map((f) => f.name), "gen");
@@ -1197,22 +1227,6 @@ function viewGen(p, body, r) {
   if (S.genView === "all") {
     h += `<div class="listing" style="padding:8px 14px">${A.text.split("\n").map((l) => `<div style="white-space:pre">${asmHtml(l)}</div>`).join("")}</div>`;
     body.innerHTML = h;
-    return;
-  }
-  if (S.genView === "mc") {
-    const asmLines = A.text.split("\n");
-    S.mcSel = Math.min(S.mcSel || 0, prog.length - 1);
-    const sel = prog[S.mcSel] || prog[0];
-    h += `<div class="legend" style="margin-bottom:10px">${Object.keys(FORMAT_FIELDS).filter((f) => fmtCount[f]).map((f, i) => `<span style="--c:var(${REG_COLORS[i]})">${f}-type ${fmtCount[f]}</span>`).join("")}</div>`;
-    if (sel) h += `<div class="box" style="margin-bottom:12px"><div class="bh"><code>${esc(sel.t)}</code><span class="note" style="font-weight:400;margin-left:auto">${sel.f}-type, 0x${sel.h} at 0x${sel.a.toString(16).padStart(8, "0")}</span></div><div class="bb">${bitFields(sel.h, sel.f)}</div></div>`;
-    h += `<div class="box scroll" style="max-height:520px"><table class="t mc"><thead><tr><th>Address</th><th>Machine code</th><th>Fmt</th><th>Instruction</th><th>Assembly source</th></tr></thead><tbody>`;
-    prog.forEach((x, i) => {
-      if (x.lab) h += `<tr class="labrow"><td colspan="5">${esc(x.lab)}:</td></tr>`;
-      h += `<tr class="${i === S.mcSel ? "on" : ""}" data-i="${i}"><td class="m">0x${x.a.toString(16).padStart(8, "0")}</td><td class="m">${x.h}</td><td class="m">${x.f}</td><td class="m">${asmHtml(x.t)}</td><td class="m note">${esc((asmLines[x.l - 1] || "").trim())}</td></tr>`;
-    });
-    h += `</tbody></table></div><p class="note">Pseudo-instructions are expanded by the assembler: <code>li</code> becomes <code>addi</code> (or <code>lui</code> + <code>addi</code>), <code>la</code> becomes <code>auipc</code> + <code>addi</code>, <code>mv</code> is <code>addi rd, rs, 0</code>, <code>call</code> is <code>jal ra</code>, <code>ret</code> is <code>jalr zero, 0(ra)</code>. Click a row to see its bit fields.</p>`;
-    body.innerHTML = h;
-    body.querySelectorAll("tr[data-i]").forEach((tr) => tr.addEventListener("click", () => { S.mcSel = +tr.dataset.i; renderPhase(); }));
     return;
   }
   h += fnTabs(A.functions.map((f) => f.name), "gen");
@@ -1246,6 +1260,7 @@ function interferenceHtml(f, K) {
   const n = nodes.length;
   if (!n) return `<div class="empty"><strong>Nothing to allocate</strong>This function has no values that need a register.</div>`;
   const size = Math.max(380, Math.min(640, 160 + n * 26));
+  if (!A.functions.length && S.genView !== "all") S.genView = "all";
   const cx = size / 2, cy = size / 2, R = size / 2 - 46;
   const pos = {};
   nodes.forEach((v, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / n; pos[v.name] = [cx + R * Math.cos(a), cy + R * Math.sin(a)]; });
@@ -1256,6 +1271,7 @@ function interferenceHtml(f, K) {
     const [x, y] = pos[v.name];
     const col = v.spilled ? "var(--ink)" : `var(${REG_COLORS[v.colour % REG_COLORS.length]})`;
     svg += `<g class="ign ${v.spilled ? "sp" : ""}" data-n="${esc(v.name)}" transform="translate(${x},${y})"><circle r="19" style="fill:${col}"/><text y="4" class="ign-n">${esc(v.name.length > 6 ? v.name.slice(0, 5) + "…" : v.name)}</text><text y="33" class="ign-r">${esc(regName(v))}</text></g>`;
+    h += `<p class="note" style="margin-top:0">This is the complete output of the compiler for <code>${esc(r.fileName)}</code>: a text file with directives (<code>.text</code>, <code>.data</code>, <code>.globl</code>) and symbolic instructions. The CPU cannot run it yet: <b>stage 2</b> assembles it into machine code, links it with the other object files and the C library, and loads it into memory.</p>`;
   });
   svg += `</svg>`;
   const order = G.order || [];
