@@ -1,7 +1,10 @@
-/* Compiler Studio front end — renders every phase returned by the Lex/Yacc compiler */
+/* Compiler Studio V7 front end — renders every phase of the four engines:
+   Front End · Optimizer · Code Generation · Linker / Loader / Execution */
 "use strict";
 
 const PHASES = [
+  { id: "pre", name: "Preprocess", tool: "cpp", h: "--p-pre", title: "Preprocessor",
+    desc: "Before the lexer runs, #define macros are expanded (with # and ##), #if / #ifdef / #else blocks are kept or blanked, and #include of a standard header is accepted (its functions are built in). Every line stays on its line number, so later errors still point at your code." },
   { id: "lex", name: "Lexer", tool: "Lex", h: "--p-lex", title: "Lexical analysis",
     desc: "Flex turns the regular expressions of lexer.l into one DFA. The scanner reads characters, always takes the longest match, and hands tokens to the parser." },
   { id: "parse", name: "Parser", tool: "Yacc", h: "--p-parse", title: "Syntax analysis",
@@ -17,12 +20,28 @@ const PHASES = [
   { id: "opt", name: "Optimiser", h: "--p-opt", title: "Optimisation",
     desc: "Passes run repeatedly until nothing changes: constant folding, propagation, algebraic identities, branch simplification and dead-code elimination." },
   { id: "gen", name: "RISC-V", h: "--p-gen", title: "RISC-V code generation",
-    desc: "Linear-scan allocation places values in K callee-saved registers; the rest are spilled to the stack frame. Each instruction becomes RV32IMF assembly, which the assembler encodes into 32-bit machine words." },
-  { id: "run", name: "Simulator", h: "--p-run", title: "RISC-V simulator",
-    desc: "The machine code runs on an RV32IMF simulator: fetch, decode, execute, with 32 registers, memory and a 5-stage pipeline model, inside a separate process with step, stack and time limits." },
+    desc: "Register allocation places values in K callee-saved registers; the rest are spilled to the stack frame. Every TAC instruction becomes RV72IMF assembly: the result is the assembly file that the assembler turns into machine code." },
+  { id: "asm", name: "Assembler", h: "--p-asm", title: "Assembler: assembly → object file",
+    desc: "Pass 1 walks the .s file with a location counter per section and records the address of every label. Pass 2 expands pseudo-instructions and encodes each instruction as a 32-bit word. What cannot be known yet (calls to other files, addresses of data) is left as a hole with a relocation entry. The result is an ELF relocatable object file (.o)." },
+  { id: "link", name: "Linker", h: "--p-link", title: "Linker: object files → executable",
+    desc: "The linker reads crt0.o, your object files and the members of libc.a it needs, gives every global symbol exactly one definition, places the sections one after another in memory, and patches every relocation hole with the final address. The result is the ELF executable a.out." },
+  { id: "load", name: "Loader", h: "--p-load", title: "Loader: executable → process in memory",
+    desc: "The loader checks the ELF header, copies each PT_LOAD segment from the file to its virtual address with its permissions, creates the stack, sets sp and pc = the entry point _start, and starts the CPU." },
+  { id: "run", name: "CPU", h: "--p-run", title: "Execution: fetch, decode, execute",
+    desc: "The RV72IMF processor fetches the 32-bit word at pc from the loaded text segment, decodes its fields (opcode, registers, immediate) and executes it, with a 5-stage pipeline model, inside a separate process with instruction, stack and time limits." },
   { id: "rep", name: "Report", h: "--p-rep", title: "Engine report",
-    desc: "Key measures from this compilation, grouped by the four engines of the project." },
+    desc: "Key measures from this build, grouped by the four engines: Front End, Optimizer, Code Generation, and Linker / Loader / Execution." },
 ];
+const STAGES = [
+  { id: "front", n: 1, name: "Front End", phases: ["pre", "lex", "parse", "ast", "sem", "ir"], g: "var(--p-pre), var(--p-lex), var(--p-parse), var(--p-ast), var(--p-sem), var(--p-ir)", c: "--p-sem" },
+  { id: "optim", n: 2, name: "Optimizer", phases: ["cfg", "opt"], g: "var(--p-cfg), var(--p-opt)", c: "--p-opt" },
+  { id: "codegen", n: 3, name: "Code Generation", phases: ["gen", "asm"], g: "var(--p-gen), var(--p-asm)", c: "--p-gen" },
+  { id: "link", n: 4, name: "Linker and Loader", phases: ["link", "load", "run", "rep"], g: "var(--p-link), var(--p-load), var(--p-run), var(--p-rep)", c: "--p-link" },
+];
+const COMPILE_PHASES = ["pre", "lex", "parse", "ast", "sem", "ir", "cfg", "opt", "gen"];
+const stageOf = (id) => STAGES.find((st) => st.phases.includes(id));
+const COMPILE_STOPS = ["preprocessor", "lexical", "syntax", "semantic", "codegen"];
+const baseName = (f) => String(f || "main.c").replace(/\.c$/, "");
 
 const S = {
   res: null, grammar: null, examples: [], phase: "lex",
@@ -32,6 +51,8 @@ const S = {
   astColl: new Set(), astT: null, symScope: "global", symPick: null,
   irView: "after", fn: {}, cfgView: "after", cfgSel: 0, passIdx: 0, genView: "fn",
   markLine: 0, markTok: null, lastSrc: "",
+  files: [{ name: "main.c", source: "" }], fileIdx: 0, full: null,
+  asmView: "pass", asmObj: "", linkView: "resolve", relSel: 0, loadView: "steps", loadStep: 0,
 };
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -51,15 +72,13 @@ function phaseInfo(p) {
                   : "Our hand-coded DFA reads the source one character at a time and always takes the longest match. Every token is stored in our own dynamic array, and one hash table tells keywords from identifiers.";
   }
   if (p.id === "parse") {
-  files: [{ name: "main.c", source: "" }], fileIdx: 0, full: null,
-  asmView: "pass", asmObj: "", linkView: "resolve", relSel: 0, loadView: "steps", loadStep: 0,
     o.tool = yacc ? "Yacc" : "recursive descent";
     o.desc = yacc ? "Bison builds an LALR(1) parser from the grammar in parser.y. See the rightmost derivation of any statement, its parse tree, each grammar rule with its action, and every shift and reduce."
                   : "One C++ function per grammar rule, chosen by looking at the next token. See the leftmost derivation of any statement, its parse tree, the code of every rule, and the parser's calls step by step.";
   }
   if (p.id === "ast") o.desc = yacc ? "Each reduce runs the rule's action, which builds one tree node. After semantic analysis every expression carries its type."
                                     : "Each rule function returns the node it built. After semantic analysis every expression carries its type.";
-  if (p.id === "gen") o.desc = `${S.alloc === "ls" ? "Linear scan over live intervals" : "Graph colouring (Chaitin-Briggs) of the interference graph"} places values in K callee-saved registers; the rest are spilled to the stack frame. Each instruction becomes RV32IMF assembly, which the assembler encodes into 32-bit machine words.`;
+  if (p.id === "gen") o.desc = `${S.alloc === "ls" ? "Linear scan over live intervals" : "Graph colouring (Chaitin-Briggs) of the interference graph"} places values in K callee-saved registers; the rest are spilled to the stack frame. Every TAC instruction becomes RV72IMF assembly: the result is the assembly file ${esc(baseName(curFile().name))}.s, which the assembler turns into machine code.`;
   return o;
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -144,6 +163,7 @@ src.addEventListener("keydown", (e) => {
     e.preventDefault();
     const a = src.selectionStart, b = src.selectionEnd;
     src.setRangeText("    ", a, b, "end");
+    S.files[S.fileIdx].source = src.value;
     highlight(); scheduleCompile();
   }
 });
@@ -163,7 +183,6 @@ async function api(path, body) {
   if (window.DEMO) return demoApi(path, body);
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
   return r.json();
-    S.files[S.fileIdx].source = src.value;
 }
 function demoApi(path, body) {
   if (path === "/api/grammar") return window.DEMO.grammar;
@@ -191,28 +210,6 @@ function demoApi(path, body) {
   return { demoMiss: true };
 }
 
-let compileSeq = 0;
-async function compile() {
-  const seq = ++compileSeq;
-  const files = S.files.map((f) => ({ name: f.name, source: f.source }));
-  const body = { files, input: S.input, mode: S.mode, alloc: S.alloc, K: S.K, optimise: S.optimise, steps: S.steps, timeMs: S.timeMs, stackKB: S.stackKB };
-  $("#compileBtn").disabled = true;
-  try {
-    const res = await api("/api/compile", body);
-    if (seq !== compileSeq) return;
-    if (res.demoMiss) {
-      $("#diag").innerHTML = `<div class="d-item warning" style="grid-template-columns:1fr"><span>This online preview shows the example programs only, so your edit was not compiled. Run the studio on your computer (python server.py) to compile any program.</span></div>`;
-      return;
-    }
-    const sig = JSON.stringify(files) + S.mode + S.input;
-    const changed = S.lastSrc !== sig;
-    S.lastSrc = sig;
-    S.full = res;
-    if (changed) { S.simI = 0; S.mcSel = 0; stopSim(); S.lr.i = 0; S.astColl.clear(); S.treeT = {}; S.cstColl = new Set(); S.stmtSel = null; S.passIdx = 0; S.cfgSel = 0; S.symPick = null; S.relSel = 0; S.loadStep = 0; stopLR(); }
-    compose();
-    if (!res.fatal && S.res.parse) S.lr.i = Math.min(S.lr.i, S.res.parse.steps.length - 1);
-    renderFileTabs();
-    renderRail(true);
 /* ============================== source files ============================== */
 // The program may consist of several .c files. Each one is compiled and
 // assembled on its own (stage 1 shows the file in the selected tab); the
@@ -294,6 +291,28 @@ function compose() {
   S.res = R;
 }
 
+let compileSeq = 0;
+async function compile() {
+  const seq = ++compileSeq;
+  const files = S.files.map((f) => ({ name: f.name, source: f.source }));
+  const body = { files, input: S.input, mode: S.mode, alloc: S.alloc, K: S.K, optimise: S.optimise, steps: S.steps, timeMs: S.timeMs, stackKB: S.stackKB };
+  $("#compileBtn").disabled = true;
+  try {
+    const res = await api("/api/compile", body);
+    if (seq !== compileSeq) return;
+    if (res.demoMiss) {
+      $("#diag").innerHTML = `<div class="d-item warning" style="grid-template-columns:1fr"><span>This online preview shows the example programs only, so your edit was not compiled. Run the studio on your computer (python server.py) to compile any program.</span></div>`;
+      return;
+    }
+    const sig = JSON.stringify(files) + S.mode + S.input;
+    const changed = S.lastSrc !== sig;
+    S.lastSrc = sig;
+    S.full = res;
+    if (changed) { S.simI = 0; S.mcSel = 0; stopSim(); S.lr.i = 0; S.astColl.clear(); S.treeT = {}; S.cstColl = new Set(); S.stmtSel = null; S.passIdx = 0; S.cfgSel = 0; S.symPick = null; S.relSel = 0; S.loadStep = 0; stopLR(); }
+    compose();
+    if (!res.fatal && S.res.parse) S.lr.i = Math.min(S.lr.i, S.res.parse.steps.length - 1);
+    renderFileTabs();
+    renderRail(true);
     renderDiag();
     highlight();
     renderPhase();
@@ -311,13 +330,19 @@ function phaseStatus(id) {
   const r = S.res;
   if (!r || r.fatal) return "";
   const k = r.kpi || {};
-  const stop = r.stoppedAt;
+  const stop = r.stoppedAt, ps = r.progStop || "";
+  const before = (list) => list.includes(ps);
   switch (id) {
-    case "lex": return k.lexErrors ? "err" : "done";
-    case "parse": return k.syntaxErrors ? "err" : stop === "lexical" ? "skip" : "done";
+    case "pre": return stop === "preprocessor" ? "err" : "done";
+    case "lex": return stop === "preprocessor" ? "skip" : k.lexErrors ? "err" : "done";
+    case "parse": return stop === "preprocessor" || stop === "lexical" ? "skip" : k.syntaxErrors ? "err" : "done";
     case "ast": return r.ast ? "done" : "skip";
-    case "sem": return stop === "lexical" || stop === "syntax" ? "skip" : k.semanticErrors ? "err" : "done";
-    case "run": return stop ? "skip" : r.run?.error ? "err" : "done";
+    case "sem": return stop === "preprocessor" || stop === "lexical" || stop === "syntax" ? "skip" : k.semanticErrors ? "err" : "done";
+    case "gen": return stop === "codegen" ? "err" : stop ? "skip" : "done";
+    case "asm": return before(COMPILE_STOPS) ? "skip" : ps === "assembler" ? "err" : r.objects ? "done" : "skip";
+    case "link": return before([...COMPILE_STOPS, "assembler"]) ? "skip" : ps === "linker" ? "err" : r.link ? "done" : "skip";
+    case "load": return before([...COMPILE_STOPS, "assembler", "linker"]) ? "skip" : ps === "loader" ? "err" : r.load ? "done" : "skip";
+    case "run": return before([...COMPILE_STOPS, "assembler", "linker", "loader"]) || !r.riscv ? "skip" : r.run?.error ? "err" : "done";
     case "rep": return "done";
     default: return stop ? "skip" : "done";
   }
@@ -329,6 +354,7 @@ function phaseMetric(id) {
   const st = phaseStatus(id);
   if (st === "skip") return "not run";
   switch (id) {
+    case "pre": return st === "err" ? "error" : `${(r.preprocess?.macros || []).filter((m) => !m.builtin).length} macros`;
     case "lex": return k.lexErrors ? plural(k.lexErrors, "error") : `${k.tokens} tokens`;
     case "parse": return k.syntaxErrors ? plural(k.syntaxErrors, "error") : r.mode === "yacc" ? `${k.shifts + k.reductions} steps` : `${k.calls} calls`;
     case "ast": return `${k.astNodes} nodes`;
@@ -336,32 +362,61 @@ function phaseMetric(id) {
     case "ir": return `${k.irBefore} instr`;
     case "cfg": return `${(r.cfg || []).reduce((a, f) => a + f.blocks.length, 0)} blocks`;
     case "opt": return `−${Math.round(k.irReduction || 0)}%`;
-    case "gen": return `${k.asmInstructions} instr`;
+    case "gen": return `${(r.asm?.functions || []).reduce((a, f) => a + f.instructions, 0)} lines`;
+    case "asm": { const o = curObject(r); return st === "err" ? "error" : o ? `${o.name} ${o.elfBytes} B` : ""; }
+    case "link": return st === "err" ? plural((r.link?.errors || []).length, "error") : `${r.link?.stats?.relocations ?? 0} relocs`;
+    case "load": return st === "err" ? "failed" : `${(r.load?.segments || []).length} segments`;
     case "run": return r.run?.error ? "stopped" : `CPI ${(+k.cpi || 0).toFixed(2)}`;
     case "rep": return fmtMs(t.total);
   }
   return "";
 }
+function curObject(r) {
+  const objs = r.objects || [];
+  return objs.find((o) => o.source === r.fileName) || objs[S.fileIdx] || objs[0];
+}
 function renderRail(animate) {
   const rail = $("#rail");
+  const r = S.res;
   let html = `<span class="pulse" id="pulse"></span>`;
-  PHASES.forEach((p, i) => {
-    const st = phaseStatus(p.id);
-    const cls = ["ph", st, S.phase === p.id ? "active" : ""].join(" ");
-    const pi = phaseInfo(p);
-    const tip = `${pi.title}${pi.tool ? " (" + pi.tool + ")" : ""}`;
-    html += `<button class="${cls}" style="--h:var(${p.h})" data-ph="${p.id}" data-tip="${esc(tip)}">
-      <span class="dot">${st === "err" ? "!" : i + 1}</span><span class="nm">${p.name}</span><span class="mt">${esc(phaseMetric(p.id))}</span></button>`;
+  let num = 0;
+  const cur = stageOf(S.phase);
+  const fname = r && !r.fatal ? r.fileName || curFile().name : curFile().name;
+  const subs = { front: `${fname} → tokens → AST → TAC`, optim: `CFG, liveness, passes`, codegen: `registers → .s → ${baseName(fname)}.o`, link: `.o → a.out → memory → CPU` };
+  STAGES.forEach((st, si) => {
+    const sts = st.phases.map(phaseStatus);
+    const stCls = sts.every((x) => x === "skip") ? "skip" : "";
+    if (si) {
+      const prevDone = STAGES[si - 1].phases.filter((x) => x !== "rep").every((x) => phaseStatus(x) === "done");
+      const art = si === 1 ? "TAC" : si === 2 ? "optimised TAC" : (S.files.length > 1 ? `${S.files.length} × .o` : `${baseName(fname)}.o`);
+      html += `<div class="st-link ${prevDone ? "done" : r && !r.fatal ? "skip" : ""}"><span class="arr">→</span><span class="art">${esc(art)}</span></div>`;
+    }
+    html += `<section class="stage ${stCls} ${cur === st ? "cur" : ""}" style="--st:var(${st.c})"><button class="st-h" data-st="${st.id}" data-tip="Go to the first phase of stage ${st.n}"><span class="st-n">${st.n}</span><b>${st.name}</b><small>${esc(subs[st.id])}</small></button><div class="st-ph" style="--n:${st.phases.length};--g:${st.g}">`;
+    st.phases.forEach((id) => {
+      num++;
+      const p = PHASES.find((x) => x.id === id);
+      const stt = phaseStatus(id);
+      const cls = ["ph", stt, S.phase === id ? "active" : ""].join(" ");
+      const pi = phaseInfo(p);
+      const tip = `${pi.title}${pi.tool ? " (" + pi.tool + ")" : ""}`;
+      html += `<button class="${cls}" style="--h:var(${p.h})" data-ph="${id}" data-tip="${esc(tip)}"><span class="dot">${stt === "err" ? "!" : num}</span><span class="nm">${p.name}</span><span class="mt">${esc(phaseMetric(id))}</span></button>`;
+    });
+    html += `</div></section>`;
   });
   rail.innerHTML = html;
   rail.querySelectorAll(".ph").forEach((b) => b.addEventListener("click", () => setPhase(b.dataset.ph)));
-  if (animate && S.res && !S.res.fatal) {
-    const order = PHASES.map((p) => p.id);
+  rail.querySelectorAll(".st-h").forEach((b) => b.addEventListener("click", () => setPhase(STAGES.find((x) => x.id === b.dataset.st).phases[0])));
+  if (animate && r && !r.fatal) {
+    const order = PHASES.map((p) => p.id).filter((id) => id !== "rep");
     let last = order.length - 1;
-    const firstErr = order.findIndex((id) => phaseStatus(id) === "err");
-    if (firstErr >= 0) last = firstErr;
+    const firstBad = order.findIndex((id) => phaseStatus(id) !== "done");
+    if (firstBad >= 0) last = Math.max(0, phaseStatus(order[firstBad]) === "err" ? firstBad : firstBad - 1);
+    const dots = [...rail.querySelectorAll(".ph .dot")];
+    const rr = rail.getBoundingClientRect(), a = dots[0].getBoundingClientRect(), b = dots[last].getBoundingClientRect();
     const pulse = $("#pulse");
-    pulse.style.setProperty("--to", `${5 + (90 * last) / (order.length - 1)}%`);
+    pulse.style.top = `${a.top - rr.top + a.height / 2 - 6}px`;
+    pulse.style.setProperty("--from", `${a.left - rr.left + a.width / 2 - 6}px`);
+    pulse.style.setProperty("--to", `${b.left - rr.left + b.width / 2 - 6}px`);
     requestAnimationFrame(() => pulse.classList.add("go"));
   }
 }
@@ -374,6 +429,7 @@ function setPhase(id) {
 }
 
 /* ============================== diagnostics ============================== */
+const DIAG_PHASE = { preprocessor: "pre", lexical: "lex", syntax: "parse", semantic: "sem", codegen: "gen", assembler: "asm", linker: "link", loader: "load", runtime: "run", driver: "parse" };
 function renderDiag() {
   const el = $("#diag");
   const r = S.res;
@@ -386,6 +442,10 @@ function renderDiag() {
       <span class="ph-tag">${esc(d.phase)}</span><span class="loc">${multi && d.file ? `<span class="fl">${esc(d.file)}</span> ` : ""}${d.line ? d.line + ":" + d.col : "—"}</span><span>${esc(d.msg)}</span></div>`).join("");
   el.querySelectorAll(".d-item").forEach((x) => x.addEventListener("click", () => {
     const d = ds[+x.dataset.i];
+    if (d.file && d.file !== curFile().name) {
+      const i = S.files.findIndex((f) => f.name === d.file);
+      if (i >= 0) selectFile(i);
+    }
     if (d.line) gotoLine(d.line, d.col);
     if (DIAG_PHASE[d.phase]) setPhase(DIAG_PHASE[d.phase]);
   }));
@@ -394,8 +454,9 @@ function renderDiag() {
 /* ============================== phase pane ============================== */
 function head(p, tools = "") {
   p = phaseInfo(p);
+  const st = stageOf(p.id);
   $("#phasePane").style.setProperty("--h", `var(${p.h})`);
-  $("#phaseHead").innerHTML = `<div><h2>${p.title}</h2><p>${p.desc}</p></div><div class="tools">${tools}</div>`;
+  $("#phaseHead").innerHTML = `<div><div class="crumb">Engine ${st.n} · <b>${st.name}</b></div><h2>${p.title}</h2><p>${p.desc}</p></div><div class="tools">${tools}</div>`;
 }
 function renderPhase() {
   const p = PHASES.find((x) => x.id === S.phase);
@@ -406,11 +467,15 @@ function renderPhase() {
   const st = phaseStatus(p.id);
   if (st === "skip" && p.id !== "rep") {
     head(p);
-    const where = { lexical: "the lexer", syntax: "the parser", semantic: "semantic analysis" }[r.stoppedAt] || "an earlier phase";
-    body.innerHTML = `<div class="empty"><strong>This phase did not run</strong>Compilation stopped because ${where} reported errors. Fix them (listed under the editor) and this phase will appear.</div>`;
+    const ps = r.progStop;
+    let why;
+    if (COMPILE_PHASES.includes(p.id)) why = `Compilation of ${esc(r.fileName)} stopped because ${({ preprocessor: "the preprocessor", lexical: "the lexer", syntax: "the parser", semantic: "semantic analysis", codegen: "code generation" })[r.stoppedAt] || "an earlier phase"} reported errors. Fix them (listed under the editor) and this phase will appear.`;
+    else if (COMPILE_STOPS.includes(ps)) why = `${S.full?.stoppedFile ? `<code>${esc(S.full.stoppedFile)}</code>` : "A source file"} did not compile, so there is no assembly to assemble and nothing to link. A build stops at the first stage that fails, like <code>make</code>.`;
+    else why = `The build stopped at the ${esc(ps)} stage, which reported errors (listed under the editor), so this stage had nothing to work on.`;
+    body.innerHTML = `<div class="empty"><strong>This phase did not run</strong>${why}</div>`;
     return;
   }
-  ({ lex: viewLex, parse: viewParse, ast: viewAst, sem: viewSem, ir: viewIR, cfg: viewCFG, opt: viewOpt, gen: viewGen, run: viewRun, rep: viewReport })[p.id](p, body, r);
+  ({ pre: viewPre, lex: viewLex, parse: viewParse, ast: viewAst, sem: viewSem, ir: viewIR, cfg: viewCFG, opt: viewOpt, gen: viewGen, asm: viewAsm, link: viewLink, load: viewLoad, run: viewRun, rep: viewReport })[p.id](p, body, r);
 }
 const seg = (name, opts, cur) => `<div class="seg" data-seg="${name}">${opts.map(([v, l]) => `<button data-v="${v}" class="${v === cur ? "on" : ""}">${l}</button>`).join("")}</div>`;
 function bindSeg(root, name, fn) {
@@ -441,10 +506,6 @@ function drawTree(host, root, cfg) {
     if (n._w > total) {
       const shift = (n._w - total) / 2;
       const move = (m) => { m._x += shift; kidsOf(m).forEach(move); };
-    if (d.file && d.file !== curFile().name) {
-      const i = S.files.findIndex((f) => f.name === d.file);
-      if (i >= 0) selectFile(i);
-    }
       kids.forEach(move);
       total = n._w;
     }
@@ -999,6 +1060,15 @@ function viewSem(p, body, r) {
     h += `<tr data-l="${s.line}" data-n="${esc(s.name)}" data-sc="${esc(s.scope)}"><td><code>${esc(s.name)}</code></td><td>${kindPill(s)}</td><td class="m">${esc(t)}</td><td class="m">${esc(s.scope)}</td><td class="m">${s.level}</td><td class="m">${s.line || "—"}</td><td class="m">${s.uses}</td><td class="m">${esc(s.ir)}</td></tr>`;
   });
   h += `</tbody></table></div></div></div>`;
+  if ((sy.records || []).length) {
+    h += `<div class="h3">Struct and union layouts</div><div class="grid2" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">`;
+    sy.records.forEach((rc) => {
+      h += `<div class="box" data-l="${rc.line}"><div class="bh"><code>${esc(rc.name)}</code><span class="note" style="font-weight:400;margin-left:auto">${rc.size} bytes, align ${rc.align}</span></div><div class="bb"><div class="layout">`;
+      rc.fields.forEach((f) => { h += `<div class="lf" style="flex:${Math.max(1, f.size)}" data-tip="${esc(f.type)} ${esc(f.name)}: offset ${f.offset}, ${f.size} bytes"><b>${esc(f.name)}</b><small>+${f.offset}</small></div>`; });
+      h += `</div><table class="t" style="margin-top:8px"><tbody>${rc.fields.map((f) => `<tr><td><code>${esc(f.name)}</code></td><td class="m">${esc(f.type)}</td><td class="m">offset ${f.offset}</td><td class="m">${f.size} B</td></tr>`).join("")}</tbody></table></div></div>`;
+    });
+    h += `</div>`;
+  }
   h += `<div class="h3">What the semantic analyser checked</div>`;
   h += semDiags.length
     ? `<div class="box">${semDiags.map((d) => `<div class="d-item ${d.severity}" data-l="${d.line}" style="grid-template-columns:70px 54px 1fr"><span class="ph-tag">${d.severity}</span><span class="loc">${d.line ? d.line + ":" + d.col : "—"}</span><span>${esc(d.msg)}</span></div>`).join("")}</div>`
@@ -1010,6 +1080,28 @@ function viewSem(p, body, r) {
     el.addEventListener("mouseenter", () => +el.dataset.l && markSource(+el.dataset.l));
     if (el.dataset.sc) el.addEventListener("click", () => { S.symScope = el.dataset.sc; S.symPick = el.dataset.n; renderPhase(); });
   });
+}
+
+/* ---------- 0. Preprocessor ---------- */
+function viewPre(p, body, r) {
+  head(p);
+  const P = r.preprocess || { macros: [] };
+  const user = P.macros.filter((m) => !m.builtin), used = P.macros.filter((m) => m.builtin);
+  const pd = (r.diagnostics || []).filter((d) => d.phase === "preprocessor");
+  let h = `<div class="stats">${stat(user.length, "macros defined")}${stat(P.expansions || 0, "expansions")}${stat(P.includes || 0, "#include")}${stat(P.conditionals || 0, "#if blocks")}</div>`;
+  if (pd.length) h += `<div class="box" style="margin-bottom:14px">${pd.map((d) => `<div class="d-item ${d.severity}" data-l="${d.line}" style="grid-template-columns:70px 54px 1fr"><span class="ph-tag">${d.severity}</span><span class="loc">${d.line || "—"}</span><span>${esc(d.msg)}</span></div>`).join("")}</div>`;
+  const mrow = (m) => `<tr data-l="${m.line}"><td><code>${esc(m.name)}${m.func ? "(" + esc(m.params.join(", ")) + ")" : ""}</code></td><td class="m">${esc(m.body)}</td><td class="m">${m.builtin ? "built in" : m.line}</td><td class="m">${m.uses}</td></tr>`;
+  h += `<div class="h3">Macro table</div>`;
+  h += user.length || used.length ? `<div class="box scroll"><table class="t"><thead><tr><th>Macro</th><th>Replacement</th><th>Line</th><th>Uses</th></tr></thead><tbody>${[...user, ...used].map(mrow).join("")}</tbody></table></div>`
+    : `<p class="note">This program defines no macros. NULL, EOF, true / false, INT_MAX, RAND_MAX and M_PI are always available.</p>`;
+  const src = curFile().source.split("\n"), out = (P.text || "").split("\n");
+  if (P.changed && P.text) {
+    const rows = [];
+    src.forEach((l, i) => { if (out[i] !== undefined && out[i] !== l) rows.push([i + 1, l, out[i]]); });
+    h += `<div class="h3">Lines changed by the preprocessor</div><p class="note" style="margin-top:0">Same line numbers before and after: an error found later still points at your line.</p><div class="box scroll"><table class="t"><thead><tr><th>Line</th><th>You wrote</th><th>The lexer reads</th></tr></thead><tbody>${rows.slice(0, 300).map(([n, a, b]) => `<tr data-l="${n}"><td class="m">${n}</td><td class="m">${esc(a)}</td><td class="m">${esc(b) || '<span class="note">(switched off by #if)</span>'}</td></tr>`).join("")}</tbody></table></div>`;
+  } else h += `<p class="note">No line was changed: the lexer reads the program exactly as written.</p>`;
+  body.innerHTML = h;
+  body.querySelectorAll("[data-l]").forEach((el) => el.addEventListener("mouseenter", () => +el.dataset.l && markSource(+el.dataset.l)));
 }
 
 /* ---------- 5. IR ---------- */
@@ -1060,15 +1152,6 @@ function viewCFG(p, body, r) {
   let y = 16;
   const pos = B.map((b) => { const hgt = 28 + b.instrs.length * LH + 6; const o = { y, h: hgt }; y += hgt + 34; return o; });
   const left = 70, total = y;
-  if ((sy.records || []).length) {
-    h += `<div class="h3">Struct and union layouts</div><div class="grid2" style="grid-template-columns:repeat(auto-fill,minmax(260px,1fr))">`;
-    sy.records.forEach((rc) => {
-      h += `<div class="box" data-l="${rc.line}"><div class="bh"><code>${esc(rc.name)}</code><span class="note" style="font-weight:400;margin-left:auto">${rc.size} bytes, align ${rc.align}</span></div><div class="bb"><div class="layout">`;
-      rc.fields.forEach((f) => { h += `<div class="lf" style="flex:${Math.max(1, f.size)}" data-tip="${esc(f.type)} ${esc(f.name)}: offset ${f.offset}, ${f.size} bytes"><b>${esc(f.name)}</b><small>+${f.offset}</small></div>`; });
-      h += `</div><table class="t" style="margin-top:8px"><tbody>${rc.fields.map((f) => `<tr><td><code>${esc(f.name)}</code></td><td class="m">${esc(f.type)}</td><td class="m">offset ${f.offset}</td><td class="m">${f.size} B</td></tr>`).join("")}</tbody></table></div></div>`;
-    });
-    h += `</div>`;
-  }
   let lanesR = 0, lanesL = 0, edges = "";
   B.forEach((b, i) => {
     b.succ.forEach((j) => {
@@ -1082,28 +1165,6 @@ function viewCFG(p, body, r) {
         const lx = left - 16 - 14 * lanesL++;
         edges += `<path class="e-back" fill="none" d="M${left},${a.y + a.h - 10} C${lx},${a.y + a.h - 10} ${lx},${a.y + a.h - 10} ${lx},${a.y + a.h - 24} L${lx},${c.y + 26} C${lx},${c.y + 14} ${lx},${c.y + 14} ${left - 2},${c.y + 14}" marker-end="url(#arB)"/>`;
       }
-/* ---------- 0. Preprocessor ---------- */
-function viewPre(p, body, r) {
-  head(p);
-  const P = r.preprocess || { macros: [] };
-  const user = P.macros.filter((m) => !m.builtin), used = P.macros.filter((m) => m.builtin);
-  const pd = (r.diagnostics || []).filter((d) => d.phase === "preprocessor");
-  let h = `<div class="stats">${stat(user.length, "macros defined")}${stat(P.expansions || 0, "expansions")}${stat(P.includes || 0, "#include")}${stat(P.conditionals || 0, "#if blocks")}</div>`;
-  if (pd.length) h += `<div class="box" style="margin-bottom:14px">${pd.map((d) => `<div class="d-item ${d.severity}" data-l="${d.line}" style="grid-template-columns:70px 54px 1fr"><span class="ph-tag">${d.severity}</span><span class="loc">${d.line || "—"}</span><span>${esc(d.msg)}</span></div>`).join("")}</div>`;
-  const mrow = (m) => `<tr data-l="${m.line}"><td><code>${esc(m.name)}${m.func ? "(" + esc(m.params.join(", ")) + ")" : ""}</code></td><td class="m">${esc(m.body)}</td><td class="m">${m.builtin ? "built in" : m.line}</td><td class="m">${m.uses}</td></tr>`;
-  h += `<div class="h3">Macro table</div>`;
-  h += user.length || used.length ? `<div class="box scroll"><table class="t"><thead><tr><th>Macro</th><th>Replacement</th><th>Line</th><th>Uses</th></tr></thead><tbody>${[...user, ...used].map(mrow).join("")}</tbody></table></div>`
-    : `<p class="note">This program defines no macros. NULL, EOF, true / false, INT_MAX, RAND_MAX and M_PI are always available.</p>`;
-  const src = curFile().source.split("\n"), out = (P.text || "").split("\n");
-  if (P.changed && P.text) {
-    const rows = [];
-    src.forEach((l, i) => { if (out[i] !== undefined && out[i] !== l) rows.push([i + 1, l, out[i]]); });
-    h += `<div class="h3">Lines changed by the preprocessor</div><p class="note" style="margin-top:0">Same line numbers before and after: an error found later still points at your line.</p><div class="box scroll"><table class="t"><thead><tr><th>Line</th><th>You wrote</th><th>The lexer reads</th></tr></thead><tbody>${rows.slice(0, 300).map(([n, a, b]) => `<tr data-l="${n}"><td class="m">${n}</td><td class="m">${esc(a)}</td><td class="m">${esc(b) || '<span class="note">(switched off by #if)</span>'}</td></tr>`).join("")}</tbody></table></div>`;
-  } else h += `<p class="note">No line was changed: the lexer reads the program exactly as written.</p>`;
-  body.innerHTML = h;
-  body.querySelectorAll("[data-l]").forEach((el) => el.addEventListener("mouseenter", () => +el.dataset.l && markSource(+el.dataset.l)));
-}
-
     });
   });
   const W = left + bw + 40 + 14 * lanesR;
@@ -1215,6 +1276,7 @@ function viewGen(p, body, r) {
   const asmCount = A.functions.reduce((a, f) => a + f.instructions, 0);
   let h = `<div class="stats">${stat(asmCount, "assembly instructions")}${stat(A.functions.length, A.functions.length === 1 ? "function" : "functions")}${stat(A.K, "registers per class")}${stat(A.spills, "values spilled")}${stat(A.functions.reduce((a, f) => a + f.spillLoads + f.spillStores, 0), "spill loads and stores")}${stat(fmtMs(r.timing.codegen), "codegen time")}</div>`;
   if (A.error) h += `<div class="fatal" style="margin-bottom:12px">${esc(A.error)}</div>`;
+  if (!A.functions.length && S.genView !== "all") S.genView = "all";
   if (S.genView === "graph") {
     h += fnTabs(A.functions.map((f) => f.name), "gen");
     const f = A.functions.find((x) => x.name === S.fn.gen);
@@ -1225,6 +1287,7 @@ function viewGen(p, body, r) {
     return;
   }
   if (S.genView === "all") {
+    h += `<p class="note" style="margin-top:0">This is the complete output of the compiler for <code>${esc(r.fileName)}</code>: a text file with directives (<code>.text</code>, <code>.data</code>, <code>.globl</code>) and symbolic instructions. The CPU cannot run it yet: <b>stage 2</b> assembles it into machine code, links it with the other object files and the C library, and loads it into memory.</p>`;
     h += `<div class="listing" style="padding:8px 14px">${A.text.split("\n").map((l) => `<div style="white-space:pre">${asmHtml(l)}</div>`).join("")}</div>`;
     body.innerHTML = h;
     return;
@@ -1260,7 +1323,6 @@ function interferenceHtml(f, K) {
   const n = nodes.length;
   if (!n) return `<div class="empty"><strong>Nothing to allocate</strong>This function has no values that need a register.</div>`;
   const size = Math.max(380, Math.min(640, 160 + n * 26));
-  if (!A.functions.length && S.genView !== "all") S.genView = "all";
   const cx = size / 2, cy = size / 2, R = size / 2 - 46;
   const pos = {};
   nodes.forEach((v, i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / n; pos[v.name] = [cx + R * Math.cos(a), cy + R * Math.sin(a)]; });
@@ -1271,7 +1333,6 @@ function interferenceHtml(f, K) {
     const [x, y] = pos[v.name];
     const col = v.spilled ? "var(--ink)" : `var(${REG_COLORS[v.colour % REG_COLORS.length]})`;
     svg += `<g class="ign ${v.spilled ? "sp" : ""}" data-n="${esc(v.name)}" transform="translate(${x},${y})"><circle r="19" style="fill:${col}"/><text y="4" class="ign-n">${esc(v.name.length > 6 ? v.name.slice(0, 5) + "…" : v.name)}</text><text y="33" class="ign-r">${esc(regName(v))}</text></g>`;
-    h += `<p class="note" style="margin-top:0">This is the complete output of the compiler for <code>${esc(r.fileName)}</code>: a text file with directives (<code>.text</code>, <code>.data</code>, <code>.globl</code>) and symbolic instructions. The CPU cannot run it yet: <b>stage 2</b> assembles it into machine code, links it with the other object files and the C library, and loads it into memory.</p>`;
   });
   svg += `</svg>`;
   const order = G.order || [];
@@ -1825,11 +1886,17 @@ function viewRun(p, body, r) {
       <select id="smSpeed" aria-label="Speed"><option value="400">Slow</option><option value="120">Normal</option><option value="20">Fast</option></select>
       <span class="count">${(i + 1).toLocaleString()} / ${n.toLocaleString()}${RV.truncated ? "+" : ""}</span></div>`;
   h += `<div class="act-banner" style="--h:var(--p-run)"><span class="a">${hex32(ins.a)}</span><span class="d">${asmHtml(ins.t)}</span><span class="la">${esc(eff)}</span></div>`;
+  const dec = decodeWord(ins.h, ins.f);
+  h += `<div class="fde" style="grid-template-columns:minmax(0,.7fr) minmax(0,1.6fr) minmax(0,.8fr)">
+      <div class="box" style="--h:var(--p-lex)"><div class="bh"><span class="n">IF</span> Fetch</div><div class="bb"><div class="note">pc = ${hex32(ins.a)}</div><div class="big">${ins.h}</div><div class="note">the 32-bit word at pc in the text segment${ins.obj ? ` (from ${esc(ins.obj)})` : ""}; then pc + 4</div></div></div>
+      <div class="box" style="--h:var(--p-parse)"><div class="bh"><span class="n">ID</span> Decode: the opcode says ${ins.f}-type</div><div class="bb">${bitFields(ins.h, ins.f)}<div class="dec">${dec.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div></div></div>
+      <div class="box" style="--h:var(--p-ir)"><div class="bh"><span class="n">EX</span> Execute</div><div class="bb"><div style="font:700 13.5px var(--mono)">${asmHtml(ins.t)}</div><div class="note" style="margin-top:6px">${esc(eff || "no register or memory change")}</div></div></div></div>`;
   // program listing around the pc
   const lo = Math.max(0, idx - 7), hi = Math.min(RV.program.length, lo + 16);
   let list = `<div class="listing sim-list">`;
   for (let j = lo; j < hi; j++) {
     const x = RV.program[j];
+    if (x.obj && (j === lo || RV.program[j - 1].obj !== x.obj)) list += `<div class="ln objh"><span class="no"></span><span class="tx">── ${esc(x.obj)}</span><span></span></div>`;
     if (x.lab) list += `<div class="ln lab"><span class="no"></span><span class="tx">${esc(x.lab)}:</span><span></span></div>`;
     list += `<div class="ln ${j === idx ? "pc" : ""}"><span class="no">${x.a.toString(16).slice(-4)}</span><span class="tx">${asmHtml("  " + x.t)}</span><span class="src">${x.h}</span></div>`;
   }
@@ -1881,17 +1948,11 @@ function viewRun(p, body, r) {
   $("#smPlay").onclick = () => { if (S.simTimer) { stopSim(); renderPhase(); } else playSim(n); };
 }
 function stopSim() { if (S.simTimer) { clearInterval(S.simTimer); S.simTimer = null; } }
-  const dec = decodeWord(ins.h, ins.f);
-  h += `<div class="fde" style="grid-template-columns:minmax(0,.7fr) minmax(0,1.6fr) minmax(0,.8fr)">
-      <div class="box" style="--h:var(--p-lex)"><div class="bh"><span class="n">IF</span> Fetch</div><div class="bb"><div class="note">pc = ${hex32(ins.a)}</div><div class="big">${ins.h}</div><div class="note">the 32-bit word at pc in the text segment${ins.obj ? ` (from ${esc(ins.obj)})` : ""}; then pc + 4</div></div></div>
-      <div class="box" style="--h:var(--p-parse)"><div class="bh"><span class="n">ID</span> Decode: the opcode says ${ins.f}-type</div><div class="bb">${bitFields(ins.h, ins.f)}<div class="dec">${dec.map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join("")}</div></div></div>
-      <div class="box" style="--h:var(--p-ir)"><div class="bh"><span class="n">EX</span> Execute</div><div class="bb"><div style="font:700 13.5px var(--mono)">${asmHtml(ins.t)}</div><div class="note" style="margin-top:6px">${esc(eff || "no register or memory change")}</div></div></div></div>`;
 function playSim(n) {
   if ((S.simI || 0) >= n - 1) S.simI = 0;
   S.simTimer = setInterval(() => {
     if (S.simI >= n - 1 || S.phase !== "run") { stopSim(); renderPhase(); return; }
     S.simI++; renderPhase();
-    if (x.obj && (j === lo || RV.program[j - 1].obj !== x.obj)) list += `<div class="ln objh"><span class="no"></span><span class="tx">── ${esc(x.obj)}</span><span></span></div>`;
   }, S.simSpeed || 120);
   renderPhase();
 }
@@ -1908,6 +1969,8 @@ function viewReport(p, body, r) {
   const row = (a, b) => `<div>${a}</div><div>${b}</div>`;
   const tokPerMs = t.lex ? (k.tokens / t.lex).toFixed(0) : "—";
   const eng = (name, h, sub, rows) => `<div class="engine" style="--h:var(${h})"><h4>${name}</h4><p>${sub}</p><div class="kpi">${rows}</div></div>`;
+  const P = r.preprocess || {};
+  const objB = (r.objects || []).reduce((a, o) => a + (o.elfBytes || 0), 0);
   let h = `<div class="engine-grid">`;
   h += eng("1 · Front End", "--p-sem", "Preprocessor, lexer, parser, AST, semantic analysis and intermediate code",
     row("Macros / expansions", `${(P.macros || []).filter((m) => !m.builtin).length} / ${P.expansions || 0}`) + row("Tokens", k.tokens) + row("Scanner throughput", `${tokPerMs} tokens/ms`) +
@@ -1976,8 +2039,6 @@ document.addEventListener("mouseover", (e) => {
   tip.classList.add("show");
 });
 document.addEventListener("mousemove", (e) => {
-  const P = r.preprocess || {};
-  const objB = (r.objects || []).reduce((a, o) => a + (o.elfBytes || 0), 0);
   if (!tip.classList.contains("show")) return;
   const x = Math.min(window.innerWidth - tip.offsetWidth - 10, e.clientX + 14);
   const y = e.clientY + 18 + tip.offsetHeight > window.innerHeight ? e.clientY - tip.offsetHeight - 10 : e.clientY + 18;
@@ -1999,6 +2060,18 @@ $("#themeBtn").onclick = () => setTheme(document.documentElement.dataset.theme =
 }
 
 $("#compileBtn").onclick = compile;
+function updateStdinLabel() {
+  const n = S.input ? S.input.split("\n").filter((x) => x.length).length : 0;
+  $("#stdinInfo").textContent = n ? `${n} line${n > 1 ? "s" : ""}` : "empty";
+}
+$("#stdin").addEventListener("input", (e) => { S.input = e.target.value; updateStdinLabel(); scheduleCompile(); });
+function loadExample(ex) {
+  S.files = (ex.files && ex.files.length ? ex.files : [{ name: "main.c", source: ex.source }]).map((f) => ({ name: f.name, source: f.source }));
+  S.fileIdx = 0; S.asmObj = "";
+  S.input = ex.input || "";
+  const si = $("#stdin"); if (si) { si.value = S.input; $("#stdinBox").open = !!S.input; updateStdinLabel(); }
+  showFile();
+}
 $("#exampleSel").onchange = (e) => {
   const ex = S.examples[+e.target.value];
   if (ex) { loadExample(ex); compile(); }
@@ -2025,15 +2098,3 @@ function renderModeSeg() {
   else { S.files = [{ name: "main.c", source: "int main() {\n    printf(\"hello\\n\");\n    return 0;\n}\n" }]; showFile(); }
   compile();
 })();
-function updateStdinLabel() {
-  const n = S.input ? S.input.split("\n").filter((x) => x.length).length : 0;
-  $("#stdinInfo").textContent = n ? `${n} line${n > 1 ? "s" : ""}` : "empty";
-}
-$("#stdin").addEventListener("input", (e) => { S.input = e.target.value; updateStdinLabel(); scheduleCompile(); });
-function loadExample(ex) {
-  S.files = (ex.files && ex.files.length ? ex.files : [{ name: "main.c", source: ex.source }]).map((f) => ({ name: f.name, source: f.source }));
-  S.fileIdx = 0; S.asmObj = "";
-  S.input = ex.input || "";
-  const si = $("#stdin"); if (si) { si.value = S.input; $("#stdinBox").open = !!S.input; updateStdinLabel(); }
-  showFile();
-}
