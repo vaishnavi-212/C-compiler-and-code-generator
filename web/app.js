@@ -1299,7 +1299,460 @@ function bindInterference(body) {
   body.querySelectorAll("[data-n]").forEach((el) => { el.addEventListener("mouseenter", () => hi(el.dataset.n)); el.addEventListener("mouseleave", () => hi(null)); });
 }
 
-/* ---------- 9. RISC-V simulator ---------- */
+/* ====================== stage 2: assembler, linker, loader ====================== */
+const h8 = (v) => ((v >>> 0).toString(16)).padStart(8, "0");
+const hx = (v, w = 4) => "0x" + ((v >>> 0).toString(16)).padStart(w, "0");
+const REL_FMT = { R_RISCV_JAL: "J", R_RISCV_BRANCH: "B", R_RISCV_PCREL_HI20: "U", R_RISCV_PCREL_LO12_I: "I" };
+const REL_MEANING = {
+  R_RISCV_JAL: "jal / call: the 20-bit PC-relative offset to the symbol, S + A − P, goes into the J-type immediate",
+  R_RISCV_BRANCH: "branch: the 12-bit PC-relative offset S + A − P goes into the B-type immediate",
+  R_RISCV_PCREL_HI20: "auipc: the upper 20 bits of the distance S + A − P (rounded so that the low part fits in 12 signed bits)",
+  R_RISCV_PCREL_LO12_I: "addi / lw after an auipc: the low 12 bits of the same distance; the symbol is the label of that auipc",
+  R_RISCV_32: ".word: the absolute 32-bit address S + A",
+};
+const OPC_NAME = { 0x33: "OP", 0x13: "OP-IMM", 0x03: "LOAD", 0x23: "STORE", 0x63: "BRANCH", 0x6f: "JAL", 0x67: "JALR", 0x37: "LUI", 0x17: "AUIPC", 0x73: "SYSTEM", 0x53: "OP-FP", 0x07: "LOAD-FP", 0x27: "STORE-FP" };
+// the bit fields of a word; marks the immediate as a hole (assembler) or the bits that changed (linker)
+function bitFieldsX(hex, fmt, opt = {}) {
+  const w = parseInt(hex, 16) >>> 0;
+  const bits = w.toString(2).padStart(32, "0");
+  const old = opt.before != null ? (parseInt(opt.before, 16) >>> 0).toString(2).padStart(32, "0") : null;
+  const fields = FORMAT_FIELDS[fmt] || FORMAT_FIELDS.R;
+  return `<div class="bitf">${fields.map(([n, hi, lo]) => {
+    const b = bits.slice(31 - hi, 32 - lo);
+    const isImm = /^imm/.test(n);
+    let code = b, cls = "";
+    if (old) {
+      const o = old.slice(31 - hi, 32 - lo);
+      if (o !== b) { cls = "chg"; code = [...b].map((c, i) => (c !== o[i] ? `<i>${c}</i>` : c)).join(""); }
+    } else if (opt.hole && isImm) cls = "hole";
+    return `<div class="bf ${cls}" style="flex:${hi - lo + 1}" ${cls === "hole" ? 'data-tip="A hole: these bits stay 0 until the linker knows the address"' : ""}><code>${code}</code><span>${n}</span><small>${hi === lo ? hi : hi + "–" + lo}</small></div>`;
+  }).join("")}</div>`;
+}
+function signExt(v, bits) { return (v << (32 - bits)) >> (32 - bits); }
+function decodeWord(hex, fmt) {
+  const w = parseInt(hex, 16) >>> 0;
+  const f = { opcode: w & 0x7f, rd: (w >>> 7) & 31, funct3: (w >>> 12) & 7, rs1: (w >>> 15) & 31, rs2: (w >>> 20) & 31, funct7: w >>> 25 };
+  let imm = null;
+  if (fmt === "I") imm = signExt(w >>> 20, 12);
+  else if (fmt === "S") imm = signExt(((w >>> 25) << 5) | ((w >>> 7) & 31), 12);
+  else if (fmt === "B") imm = signExt((((w >>> 31) & 1) << 12) | (((w >>> 7) & 1) << 11) | (((w >>> 25) & 63) << 5) | (((w >>> 8) & 15) << 1), 13);
+  else if (fmt === "U") imm = w >>> 12;
+  else if (fmt === "J") imm = signExt((((w >>> 31) & 1) << 20) | (((w >>> 12) & 255) << 12) | (((w >>> 20) & 1) << 11) | (((w >>> 21) & 1023) << 1), 21);
+  const keep = { R: ["opcode", "rd", "funct3", "rs1", "rs2", "funct7"], I: ["opcode", "rd", "funct3", "rs1"], S: ["opcode", "funct3", "rs1", "rs2"], B: ["opcode", "funct3", "rs1", "rs2"], U: ["opcode", "rd"], J: ["opcode", "rd"] }[fmt] || [];
+  const out = keep.map((k) => [k, k === "opcode" ? `${hx(f.opcode, 2)} ${OPC_NAME[f.opcode] || ""}` : k.startsWith("r") ? `x${f[k]}` : String(f[k])]);
+  if (imm != null) out.push(["imm", fmt === "U" ? hx(imm, 5) : String(imm)]);
+  return out;
+}
+const OBJ_HUES = ["--p-gen", "--p-cfg", "--p-ir", "--p-lex", "--p-opt", "--p-parse"];
+const LIB_HUES = ["--p-link", "--p-sem", "--p-ast", "--p-run"];
+function objColor(name, r) {
+  if (/^crt0/.test(name)) return "var(--p-load)";
+  const L = r.link || {};
+  const ins = (L.inputs || []).map((x) => x.name);
+  const lib = ins.filter((x) => x.startsWith("libc"));
+  if (name.startsWith("libc")) { const i = lib.indexOf(name); return `var(${LIB_HUES[(i < 0 ? 0 : i) % LIB_HUES.length]})`; }
+  const user = ins.length ? ins.filter((x) => !x.startsWith("libc") && !/^crt0/.test(x)) : (r.objects || []).map((o) => o.name);
+  const i = user.indexOf(name);
+  return `var(${OBJ_HUES[(i < 0 ? 0 : i) % OBJ_HUES.length]})`;
+}
+function stepsStrip(steps, onKeys, hue) {
+  return `<div class="steps-strip" style="--h:var(${hue})">${steps.map((s, i) => `<div class="ss ${onKeys.includes(s.step) ? "on" : ""}" data-step="${esc(s.step)}"><b><span class="n">${i + 1}</span>${esc(s.step)}</b><span data-tip="${esc(s.msg)}">${esc(s.msg)}</span></div>`).join("")}</div>`;
+}
+// colour regions of an ELF file (offset ranges) for the file-layout bar and the hex dump
+function elfRegions(E) {
+  const R = [{ name: "ELF header", off: 0, size: 52, c: "--faint" }];
+  if (E.phnum) R.push({ name: "program headers", off: E.phoff, size: 32 * E.phnum, c: "--p-load" });
+  const SC = { ".text": "--p-asm", ".rodata": "--p-ir", ".data": "--p-cfg", ".rela.text": "--p-link", ".symtab": "--p-sem", ".strtab": "--p-parse", ".shstrtab": "--p-ast" };
+  for (const s of E.sections || []) if (s.i && s.size && s.type !== "NOBITS") R.push({ name: s.name, off: s.off, size: s.size, c: SC[s.name] || "--p-opt" });
+  R.push({ name: "section headers", off: E.shoff, size: 40 * E.shnum, c: "--p-lex" });
+  R.sort((a, b) => a.off - b.off);
+  return R;
+}
+function fileBar(E, total) {
+  const R = elfRegions(E);
+  let html = "", pos = 0;
+  for (const g of R) {
+    if (g.off > pos) html += `<div style="flex:${g.off - pos};background:transparent" data-tip="padding ${g.off - pos} B (alignment)"></div>`;
+    html += `<div style="flex:${Math.max(g.size, total / 120)};background:var(${g.c})" data-tip="${esc(g.name)}: offset ${hx(g.off)}, ${g.size} bytes">${g.size > total / 9 ? esc(g.name) : ""}</div>`;
+    pos = Math.max(pos, g.off + g.size);
+  }
+  return `<div class="fbar">${html}</div><div class="fleg">${R.map((g) => `<span><i style="background:var(${g.c})"></i>${esc(g.name)} ${g.size} B</span>`).join("")}</div>`;
+}
+function hexDump(hex, regions, maxRows = 160) {
+  const n = hex.length / 2;
+  const regAt = (o) => regions.find((g) => o >= g.off && o < g.off + g.size);
+  let h = `<div class="hexd">`;
+  const rows = Math.min(Math.ceil(n / 16), maxRows);
+  for (let r = 0; r < rows; r++) {
+    let hb = "", ch = "";
+    for (let i = 0; i < 16; i++) {
+      const o = r * 16 + i;
+      if (o >= n) { hb += "   "; continue; }
+      const b = hex.substr(2 * o, 2), v = parseInt(b, 16);
+      const g = regAt(o);
+      hb += `<span style="${g ? `background:color-mix(in srgb, var(${g.c}) 26%, transparent)` : ""}">${b}</span>` + (i === 7 ? "  " : " ");
+      ch += v >= 32 && v < 127 ? esc(String.fromCharCode(v)) : ".";
+    }
+    h += `<div class="hr"><span class="ha">${hx(r * 16)}</span><span class="hb">${hb}</span><span class="hc">${ch}</span></div>`;
+  }
+  if (Math.ceil(n / 16) > rows) h += `<div class="note">… ${n - rows * 16} more bytes</div>`;
+  return h + `</div>`;
+}
+
+/* ---------- 9. assembler ---------- */
+function viewAsm(p, body, r) {
+  const objs = r.objects || [], rt = r.runtime || [];
+  const all = [...objs, ...rt];
+  let o = all.find((x) => x.name === S.asmObj) || curObject(r) || all[0];
+  const rtLabel = (x) => (x.name === "crt0.o" ? "crt0.o  (start-up code, crt0.s)" : `libc.a(${x.name})  (${x.source})`);
+  const opts = objs.map((x) => `<option value="${esc(x.name)}" ${x === o ? "selected" : ""}>${esc(x.name)}  ←  ${esc(x.source)}</option>`).join("") +
+    (rt.length ? `<optgroup label="Run-time library, assembled the same way">${rt.map((x) => `<option value="${esc(x.name)}" ${x === o ? "selected" : ""}>${esc(rtLabel(x))}</option>`).join("")}</optgroup>` : "");
+  head(p, (all.length ? `<select id="objSel" data-tip="Object file to inspect">${opts}</select>` : "") +
+    seg("asmv", [["pass", "Two passes"], ["mc", "Machine code"], ["sym", "Symbols & relocations"], ["elf", "ELF file"]], S.asmView));
+  bindSeg($("#phaseHead"), "asmv", (v) => { S.asmView = v; renderPhase(); });
+  if ($("#objSel")) $("#objSel").onchange = (e) => { S.asmObj = e.target.value; S.mcSel = 0; renderPhase(); renderRail(false); };
+  let h = "";
+  const errs = (r.allDiagnostics || []).filter((d) => d.phase === "assembler");
+  if (errs.length) h += `<div class="fatal" style="margin-bottom:12px">${errs.map((d) => esc((d.file ? d.file + ": " : "") + d.msg)).join("<br>")}</div>`;
+  if (!o) { body.innerHTML = h || `<div class="empty"><strong>No object file</strong></div>`; return; }
+  const st = o.stats || {}, sz = o.sizes || {};
+  const isUser = objs.includes(o);
+  h += `<div class="stats">${stat(sz[".text"] + " B", ".text (code)")}${stat(sz[".rodata"] + " B", ".rodata (strings, constants)")}${stat(sz[".data"] + " B", ".data (globals)")}${stat(st.instructions, "machine words")}${stat(st.relocations, "relocations")}${stat(st.undefined, "undefined symbols")}${stat(o.elfBytes + " B", esc(o.name) + " file")}</div>`;
+  if (!isUser) h += `<p class="note" style="margin-top:-6px">${o.name === "crt0.o" ? "<b>crt0.o</b> is the C run-time start-up code: every program begins at its <code>_start</code>, which sets up <code>gp</code>, calls <code>main</code> and passes main's return value to the exit system call." : `<b>${esc(o.name)}</b> is one member of the archive <b>libc.a</b>, the C library. It is assembled once, like your files; the linker copies it into the program only if something calls it.`}</p>`;
+  const sym = o.symbols || [], rel = o.relocs || [];
+  const relAt = {};
+  rel.filter((x) => x.sec === ".text").forEach((x) => (relAt[x.off] = x));
+  if (S.asmView === "pass") {
+    h += `<div class="grid2" style="grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr);align-items:start"><div class="box"><div class="bh">Pass 1: lay out the sections <span class="note" style="font-weight:400;margin-left:auto">a location counter (LC) per section</span></div><div class="scroll" style="max-height:520px"><table class="t"><thead><tr><th>Line</th><th>Section</th><th>LC</th><th>Size</th><th>Assembly</th></tr></thead><tbody>`;
+    for (const x of o.pass1 || []) {
+      if (x.label) h += `<tr><td class="m note">${x.l}</td><td class="m">${esc(x.sec)}</td><td class="m">${hx(x.lc)}</td><td></td><td class="m" style="color:var(--p-ir);font-weight:700">${esc(x.label)}: <span class="note" style="font-weight:400">→ symbol table, value ${hx(x.lc)}</span></td></tr>`;
+      else h += `<tr><td class="m note">${x.l}</td><td class="m">${esc(x.sec)}</td><td class="m">${hx(x.lc)}</td><td class="m">${x.size ? x.size + " B" : ""}</td><td class="m">${asmHtml(x.src)}${x.size === 8 && /^(la|li|call|tail)\b/.test(x.src.trim()) ? ' <span class="note">(2 words)</span>' : ""}</td></tr>`;
+    }
+    h += `</tbody></table></div></div><div><div class="box"><div class="bh">Symbol table after pass 1</div><div class="scroll" style="max-height:300px"><table class="t"><thead><tr><th>Label</th><th>Section</th><th>Value</th><th>Line</th></tr></thead><tbody>${(o.pass1Symbols || []).map((x) => `<tr><td><code>${esc(x.name)}</code></td><td class="m">${esc(x.sec)}</td><td class="m">${hx(x.value)}</td><td class="m note">${x.line}</td></tr>`).join("")}</tbody></table></div></div>`;
+    const ext = [...new Set(rel.filter((x) => x.external).map((x) => x.sym))];
+    h += `<div class="box" style="margin-top:12px"><div class="bh">Pass 2: encode</div><div class="bb ig-steps">
+      <p>Each line is read again, now that every label of this file has a value. ${plural(st.pseudo || 0, "pseudo-instruction")} (<code>li</code>, <code>la</code>, <code>mv</code>, <code>call</code>, <code>ret</code>, …) are expanded into real RV72 instructions, and each instruction is encoded into one 32-bit word.</p>
+      <p><b>${st.resolvedLocally || 0}</b> branch and jump targets are in this file's own <code>.text</code>, so the PC-relative offset is known now and filled in.</p>
+      <p><b>${st.relocations || 0}</b> places cannot be finished: the address of data in another section, or of a function in another file, is only known after linking. The assembler leaves the bits 0 and writes a <b>relocation entry</b> for the linker.</p>
+      ${ext.length ? `<p>Undefined here, the linker must find: ${ext.map((x) => `<span class="rel-chip">${esc(x)}</span>`).join(" ")}</p>` : ""}
+    </div></div></div></div>`;
+    body.innerHTML = h;
+    return;
+  }
+  if (S.asmView === "mc") {
+    const text = o.text || [];
+    S.mcSel = Math.min(S.mcSel || 0, Math.max(0, text.length - 1));
+    const sel = text[S.mcSel];
+    const labs = {};
+    sym.filter((x) => x.sec === ".text" && !/^\.Lpcrel/.test(x.name) && x.type !== "FILE").forEach((x) => (labs[x.value] = (labs[x.value] ? labs[x.value] + ", " : "") + x.name));
+    if (sel) {
+      const rl = relAt[sel.off];
+      h += `<div class="box" style="margin-bottom:12px"><div class="bh"><code>${esc(sel.t)}</code><span class="note" style="font-weight:400;margin-left:auto">${sel.f}-type · 0x${sel.h} · .text+${hx(sel.off)} · line ${sel.l}</span></div><div class="bb">${bitFieldsX(sel.h, sel.f, { hole: !!rl })}
+        ${rl ? `<p class="note" style="margin:8px 0 0"><span class="rel-chip">${esc(rl.type)}</span> against <code>${esc(rl.sym)}</code>: ${rl.external ? `<code>${esc(rl.sym)}</code> is not defined in this file, so the assembler cannot know where it is.` : `the final address of <code>${esc(rl.sym)}</code> depends on where the linker places the sections.`} The immediate bits stay 0; the linker will patch them (${REL_MEANING[rl.type] || ""}).</p>` : `<p class="note" style="margin:8px 0 0">Complete: this word needs no change by the linker.</p>`}</div></div>`;
+    }
+    h += `<div class="box scroll" style="max-height:470px"><table class="t mc"><thead><tr><th>Offset</th><th>Machine code</th><th>Fmt</th><th>Instruction</th><th>Assembly source</th><th>Relocation</th></tr></thead><tbody>`;
+    text.forEach((x, i) => {
+      if (labs[x.off] != null) h += `<tr class="labrow"><td colspan="6">${esc(labs[x.off])}:</td></tr>`;
+      const rl = relAt[x.off];
+      h += `<tr class="${i === S.mcSel ? "on" : ""} ${rl ? "hole" : ""}" data-i="${i}"><td class="m">${hx(x.off)}</td><td class="m hx">${x.h}</td><td class="m">${x.f}</td><td class="m">${asmHtml(x.t)}</td><td class="m note">${esc(x.src || "")}</td><td>${rl ? `<span class="rel-chip">${esc(rl.type.replace("R_RISCV_", ""))} ${esc(rl.sym)}</span>` : ""}</td></tr>`;
+    });
+    h += `</tbody></table></div>`;
+    const dat = [...(o.rodata || []).map((x) => ({ ...x, sec: ".rodata" })), ...(o.data || []).map((x) => ({ ...x, sec: ".data" }))];
+    if (dat.length) h += `<div class="box" style="margin-top:12px"><div class="bh">.rodata and .data</div><div class="scroll" style="max-height:220px"><table class="t"><thead><tr><th>Section</th><th>Offset</th><th>Label</th><th>Directive</th><th>Value</th><th>Bytes</th></tr></thead><tbody>${dat.map((x) => `<tr><td class="m">${x.sec}</td><td class="m">${hx(x.off)}</td><td><code>${esc(x.label || "")}</code></td><td class="m">.${esc(x.kind)}</td><td class="m">${esc(String(x.v).slice(0, 60))}</td><td class="m">${x.h || (x.size != null ? x.size + " B" : "4 B")}</td></tr>`).join("")}</tbody></table></div></div>`;
+    h += `<p class="note">Offsets start at 0 in every object file: the code does not have its final address yet. Highlighted words contain a hole that the linker patches. Click a row to see its bit fields.</p>`;
+    body.innerHTML = h;
+    body.querySelectorAll("tr[data-i]").forEach((tr) => tr.addEventListener("click", () => { S.mcSel = +tr.dataset.i; renderPhase(); }));
+    return;
+  }
+  if (S.asmView === "sym") {
+    h += `<div class="box"><div class="bh">Symbol table (.symtab) of ${esc(o.name)}</div><div class="scroll" style="max-height:330px"><table class="t"><thead><tr><th>Num</th><th>Value</th><th>Size</th><th>Type</th><th>Bind</th><th>Section</th><th>Name</th></tr></thead><tbody>${sym.map((x) => {
+      const cls = x.sec === "UND" ? "und" : x.bind === "GLOBAL" ? "glob" : "";
+      return `<tr><td class="m note">${x.i}</td><td class="m">${h8(x.value)}</td><td class="m">${x.size}</td><td class="m">${x.type}</td><td class="m">${x.bind}</td><td class="m ${x.sec === "UND" ? "und" : ""}">${x.sec}</td><td><code class="${cls}">${esc(x.name)}</code></td></tr>`;
+    }).join("")}</tbody></table></div></div>
+      <div class="grid2" style="margin-top:10px"><p class="note" style="margin:0"><b class="glob">GLOBAL</b> symbols (functions and globals, marked <code>.globl</code> by the code generator) are visible to the linker and to other files. <b>LOCAL</b> symbols (strings <code>.str0</code>, float constants <code>.LC0</code>, branch labels) stay inside this file.</p>
+      <p class="note" style="margin:0"><b class="und">UND</b> means undefined: this file uses the name but does not define it. Each of these is a promise that the linker must keep by finding exactly one definition in another object file or in libc.a.</p></div>`;
+    h += `<div class="box" style="margin-top:14px"><div class="bh">Relocation table (.rela.text): ${rel.length} entries</div><div class="scroll" style="max-height:330px"><table class="t"><thead><tr><th>Offset</th><th>Type</th><th>Symbol</th><th>Addend</th><th>Line</th><th>What the linker will do</th></tr></thead><tbody>${rel.map((x) => `<tr><td class="m">${hx(x.off)}</td><td><span class="rel-chip">${esc(x.type)}</span></td><td><code class="${x.external ? "und" : ""}">${esc(x.sym)}</code></td><td class="m">${x.addend}</td><td class="m note">${x.l}</td><td class="note">${esc(REL_MEANING[x.type] || "")}</td></tr>`).join("") || `<tr><td colspan="6" class="note">No relocations: this object file is complete as it is.</td></tr>`}</tbody></table></div></div>
+      <p class="note">Why a pair for <code>la</code>? An address needs 32 bits but one instruction holds at most 20: <code>auipc</code> adds the upper 20 bits of the distance to the pc, and the following <code>addi</code> adds the lower 12. The LO12 entry points at the label of its <code>auipc</code> (<code>.Lpcrel_hi…</code>) so the linker can use the same distance.</p>`;
+    body.innerHTML = h;
+    return;
+  }
+  // ELF file
+  const E = o.elf || {};
+  h += `<div class="box"><div class="bh">${esc(o.name)}: ${E.bytes} bytes on disk</div><div class="bb">${fileBar(E, E.bytes)}</div></div>`;
+  h += `<div class="grid2" style="margin-top:12px;align-items:start"><div class="box"><div class="bh">ELF header</div><div class="bb kv">
+      <div>Magic</div><div><code>${esc(E.magic)}</code></div><div>Class</div><div>${esc(E.class)}</div><div>Data</div><div>${esc(E.data)}</div>
+      <div>Type</div><div>${esc(E.type)}</div><div>Machine</div><div>${esc(E.machine)}</div><div>Flags</div><div>${esc(E.flags)}</div>
+      <div>Entry point</div><div><code>${esc(E.entry)}</code> (none: not runnable yet)</div><div>Section headers</div><div>${E.shnum} at offset ${hx(E.shoff)}</div><div>Program headers</div><div>${E.phnum} (only executables have them)</div></div></div>
+    <div class="box"><div class="bh">Section headers</div><div class="scroll"><table class="t"><thead><tr><th>Nr</th><th>Name</th><th>Type</th><th>Offset</th><th>Size</th><th>Flags</th></tr></thead><tbody>${(E.sections || []).map((x) => `<tr><td class="m note">${x.i}</td><td><code>${esc(x.name || "")}</code></td><td class="m">${x.type}</td><td class="m">${hx(x.off)}</td><td class="m">${x.size}</td><td class="m">${x.flags}</td></tr>`).join("")}</tbody></table></div></div></div>`;
+  h += `<div class="box" style="margin-top:12px"><div class="bh">The bytes of ${esc(o.name)} <span class="note" style="font-weight:400;margin-left:auto">coloured by region, same colours as the bar above</span></div>${hexDump(o.elfHex || "", elfRegions(E))}</div>`;
+  h += `<p class="note">This is a real ELF32 RISC-V relocatable file (<code>e_machine</code> 243). After <code>minic -c ${esc(o.source || "main.c")}</code> you can inspect it with standard tools, for example <code>readelf -a ${esc(o.name)}</code> or <code>llvm-objdump -d -r ${esc(o.name)}</code>.</p>`;
+  body.innerHTML = h;
+}
+
+/* ---------- 10. linker ---------- */
+function depGraphHtml(r) {
+  const L = r.link;
+  const names = (L.inputs || []).map((x) => x.name);
+  const n = names.length;
+  if (n < 2) return "";
+  const W = Math.max(620, n * 150), colW = W / n;
+  const X = (i) => colW * (i + 0.5);
+  const pairs = {};
+  for (const s of L.symbols || []) for (const ref of s.refs || []) {
+    const a = names.indexOf(ref), b = names.indexOf(s.obj);
+    if (a < 0 || b < 0 || a === b) continue;
+    const k = a + ">" + b;
+    (pairs[k] = pairs[k] || { a, b, syms: [] }).syms.push(s.name);
+  }
+  const edges = Object.values(pairs);
+  const maxD = Math.max(1, ...edges.map((e) => Math.abs(e.a - e.b)));
+  const H = 44 + 14 + 22 * maxD + 34, base = H - 44;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">`;
+  edges.sort((p, q) => Math.abs(q.a - q.b) - Math.abs(p.a - p.b)).forEach((e) => {
+    const d = Math.abs(e.a - e.b), up = e.a < e.b;   // forward references above, backward below would collide: offset ends instead
+    const x1 = X(e.a) + (up ? 14 : -14), x2 = X(e.b) + (up ? -14 : 14), y = base - 2;
+    const cy = y - 44 * d - 18;
+    const col = objColor(names[e.b], r);
+    // tangent at the end of the quadratic: (end - control)
+    const cx = (x1 + x2) / 2, dx = x2 - cx, dy = y - cy, len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len, uy = dy / len;
+    const ax = x2 - ux * 9, ay = y - uy * 9;
+    svg += `<path class="de" d="M${x1},${y} Q${cx},${cy} ${x2},${y}" style="stroke:${col}"/>`;
+    svg += `<polygon points="${x2},${y} ${ax - uy * 4.5},${ay + ux * 4.5} ${ax + uy * 4.5},${ay - ux * 4.5}" style="fill:${col}"/>`;
+    const lbl = e.syms.join(", ");
+    const t = lbl.length > 30 ? lbl.slice(0, 29) + "…" : lbl;
+    const ly = (y + cy) / 2 - 2;
+    svg += `<rect class="dl-bg" x="${cx - t.length * 3.4 - 4}" y="${ly - 11}" width="${t.length * 6.8 + 8}" height="15" rx="3"/><text class="dl" x="${cx}" y="${ly}" style="fill:${col}"><title>${esc(lbl)}</title>${esc(t)}</text>`;
+  });
+  names.forEach((nm, i) => {
+    const col = objColor(nm, r);
+    const w = Math.min(colW - 12, 140);
+    svg += `<g class="dn"><rect x="${X(i) - w / 2}" y="${base}" width="${w}" height="32" rx="6" style="stroke:${col}"/><text x="${X(i)}" y="${base + 20}">${esc(nm.length > 18 ? nm.replace("libc.a(", "libc(") : nm)}</text></g>`;
+  });
+  return `<div class="box dep" style="margin-top:12px"><div class="bh">Who needs whom <span class="note" style="font-weight:400;margin-left:auto">an arrow goes from the file that uses a symbol to the file that defines it</span></div><div class="bb" style="overflow-x:auto">${svg}</svg></div></div>`;
+}
+function viewLink(p, body, r) {
+  const L = r.link || {};
+  head(p, seg("linkv", [["resolve", "Symbol resolution"], ["merge", "Section merging"], ["reloc", "Relocation"], ["exe", "Executable a.out"]], S.linkView));
+  bindSeg($("#phaseHead"), "linkv", (v) => { S.linkView = v; renderPhase(); });
+  const st = L.stats || {};
+  let h = `<div class="stats">${stat((L.inputs || []).length, "input object files")}${stat(st.globals ?? 0, "global symbols")}${stat(st.relocations ?? 0, "relocations patched")}${stat((st.textBytes ?? 0) + " B", ".text")}${stat((st.rodataBytes ?? 0) + " B", ".rodata")}${stat((st.dataBytes ?? 0) + " B", ".data")}${stat(L.ok ? (L.exeBytes || 0) + " B" : "—", "a.out")}${stat(fmtMs(r.timing.link), "link time")}</div>`;
+  const onKeys = { resolve: ["read", "resolve"], merge: ["merge"], reloc: ["relocate"], exe: ["write"] }[S.linkView] || [];
+  if (L.steps && L.steps.length) h += stepsStrip(L.steps, onKeys, "--p-link");
+  if ((L.errors || []).length) {
+    h += `<div class="fatal" style="margin-bottom:14px"><b>Link failed: no executable was written.</b><br>${L.errors.map((e) => esc(e.msg)).join("<br>")}
+      <p class="note" style="margin:8px 0 0;color:var(--muted)">Every file compiled and assembled without errors: these problems only show up when the files are put together. Every symbol that is used must have <b>exactly one</b> definition in the whole program: none gives <i>undefined reference</i>, two give <i>multiple definition</i>.</p></div>`;
+  }
+  if (S.linkView === "resolve") {
+    const syms = L.symbols || [];
+    h += `<div class="h3">Inputs, in link order</div><div class="obj-grid">`;
+    for (const inp of L.inputs || []) {
+      const defs = syms.filter((s) => s.obj === inp.name).map((s) => s.name);
+      const needs = syms.filter((s) => (s.refs || []).includes(inp.name)).map((s) => s.name);
+      h += `<div class="obj-card" style="--c:${objColor(inp.name, r)}"><b>${esc(inp.name)}</b><span class="note">${esc(inp.kind)}${inp.from ? " · from " + esc(inp.from) : ""}</span>
+        <span class="note">defines: ${defs.length ? defs.map((x) => `<code class="glob">${esc(x)}</code>`).join(" ") : "—"}</span><span class="note">uses: ${needs.length ? needs.map((x) => `<code>${esc(x)}</code>`).join(" ") : "—"}</span>${inp.reason ? `<span class="note">${esc(inp.reason)}</span>` : ""}</div>`;
+    }
+    for (const m of (L.archive?.members || []).filter((x) => !x.taken)) h += `<div class="obj-card off" style="--c:var(--line-2)"><b>libc.a(${esc(m.name)})</b><span class="note">archive member, defines ${m.defines.map((x) => `<code>${esc(x)}</code>`).join(" ")}</span><span class="note">${esc(m.reason)}: not copied</span></div>`;
+    h += `</div>`;
+    h += depGraphHtml(r);
+    h += `<div class="box" style="margin-top:12px"><div class="bh">Global symbol table of the program</div><div class="scroll" style="max-height:340px"><table class="t"><thead><tr><th>Symbol</th><th>Defined in</th><th>Section</th><th>Value in .o</th><th>Final address</th><th>Used by</th></tr></thead><tbody>${syms.map((s) => `<tr><td><code class="glob">${esc(s.name)}</code></td><td><span style="color:${objColor(s.obj, r)};font-weight:700">${esc(s.obj)}</span></td><td class="m">${esc(s.sec)}</td><td class="m">${hx(s.value)}</td><td class="m">${hx(s.addr, 8)}</td><td class="m note">${(s.refs || []).map(esc).join(", ") || "—"}</td></tr>`).join("")}</tbody></table></div></div>
+      <p class="note">The linker first reads the symbol tables of crt0.o and your object files. Every <b>UND</b> entry must be matched by a <b>GLOBAL</b> definition. Names still missing are looked up in the archive libc.a, and only the members that define them are added (smart linking: unused library code is left out).</p>`;
+    body.innerHTML = h;
+    bindStrip(body);
+    return;
+  }
+  if (S.linkView === "merge") {
+    const lay = L.layout || [];
+    const syms = L.symbols || [];
+    const maxSz = Math.max(1, ...lay.flatMap((s) => (s.pieces || []).map((x) => x.size)));
+    for (const sec of lay) {
+      h += `<div class="box" style="margin-bottom:12px"><div class="bh"><code>${esc(sec.name)}</code> at ${hx(sec.addr, 8)}, ${sec.size} B <span class="note" style="font-weight:400;margin-left:auto">goes into the ${esc(sec.segment || "")} segment</span></div><div class="bb secmap">`;
+      if (!(sec.pieces || []).length) h += `<div class="note">empty: no input file has a ${esc(sec.name)} section</div>`;
+      for (const pc of sec.pieces || []) {
+        h += `<div class="pc"><span style="color:${objColor(pc.obj, r)};font-weight:700">${esc(pc.obj)}</span><span class="ad">${hx(pc.addr, 8)} – ${hx(pc.addr + pc.size, 8)}</span><span><span class="bar" style="display:block;width:${Math.max(1, (100 * pc.size) / maxSz)}%;--c:${objColor(pc.obj, r)}"></span></span><span class="m note">${pc.size} B</span></div>`;
+        for (const s of syms.filter((x) => x.obj === pc.obj && x.sec === sec.name)) h += `<div class="sy"><span></span><span class="nmx">${esc(s.name)}</span><span>${hx(s.value)} in the .o + ${hx(pc.addr, 8)} = <b style="color:var(--text)">${hx(s.addr, 8)}</b></span></div>`;
+      }
+      h += `</div></div>`;
+    }
+    h += `<p class="note">Sections with the same name are concatenated in link order: first all <code>.text</code>, then <code>.rodata</code> right after it (both read-only, in the text segment), and <code>.data</code> at 0x10010000 in a separate read-write segment. A symbol's final address is the address where its file's piece was placed plus its offset inside that piece.</p>`;
+    if (L.map) h += `<div class="box" style="margin-top:12px"><div class="bh">Link map (like <code>ld -Map</code>)</div><pre class="mapbox">${esc(L.map)}</pre></div>`;
+    body.innerHTML = h;
+    bindStrip(body);
+    return;
+  }
+  if (S.linkView === "reloc") {
+    const R = L.relocs || [];
+    if (!R.length) { h += `<div class="empty"><strong>No relocations</strong>${L.ok ? "" : "The linker stopped before patching."}</div>`; body.innerHTML = h; bindStrip(body); return; }
+    S.relSel = Math.min(S.relSel || 0, R.length - 1);
+    const x = R[S.relSel];
+    const fmt = REL_FMT[x.type] || "I";
+    h += `<div class="box" style="margin-bottom:12px;--h:var(--p-link)"><div class="bh">Relocation ${S.relSel + 1} of ${R.length}: <span class="rel-chip">${esc(x.type)}</span> <code>${esc(x.sym)}</code><span class="note" style="font-weight:400">in ${esc(x.obj)}${x.fn ? ", function " + esc(x.fn) + "()" : ""}, ${esc(x.sec)}+${hx(x.off)}</span>
+        <span style="margin-left:auto;display:flex;gap:4px"><button class="btn" id="rlPrev">◀</button><button class="btn" id="rlNext">▶</button></span></div><div class="bb">
+      <div class="kv" style="margin-bottom:10px"><div>P, address of the hole</div><div><code>${hx(x.P, 8)}</code> (${esc(x.obj)} was placed so that ${esc(x.sec)}+${hx(x.off)} lands here)</div>
+        <div>S, final address of <code>${esc(x.sym)}</code></div><div><code>${hx(x.S, 8)}</code></div><div>A, addend</div><div><code>${x.A}</code></div>
+        <div>Computation</div><div><code>${esc(x.formula)}</code></div></div>
+      <div class="grid2"><div><div class="note" style="margin-bottom:4px">In the object file: <code>${esc(x.textBefore)}</code> = 0x${x.before}</div>${bitFieldsX(x.before, fmt, { hole: true })}</div>
+        <div><div class="note" style="margin-bottom:4px">In a.out: <code>${esc(x.textAfter)}</code> = 0x${x.after}</div>${bitFieldsX(x.after, fmt, { before: x.before })}</div></div>
+      <p class="note" style="margin:8px 0 0">${esc(REL_MEANING[x.type] || "")}. Only the immediate bits change; opcode and registers were already right.</p></div></div>`;
+    h += `<div class="box scroll" style="max-height:400px"><table class="t mc"><thead><tr><th>P</th><th>File</th><th>Function</th><th>Type</th><th>Symbol</th><th>Value</th><th>Before → after</th></tr></thead><tbody>${R.map((y, i) => `<tr class="${i === S.relSel ? "on" : ""}" data-i="${i}"><td class="m">${hx(y.P, 8)}</td><td><span style="color:${objColor(y.obj, r)};font-weight:700">${esc(y.obj)}</span></td><td class="m">${esc(y.fn || "")}</td><td><span class="rel-chip">${esc(y.type.replace("R_RISCV_", ""))}</span></td><td><code>${esc(y.sym)}</code></td><td class="m">${y.value}</td><td class="m">${y.before} → <b>${y.after}</b></td></tr>`).join("")}</tbody></table></div>`;
+    body.innerHTML = h;
+    bindStrip(body);
+    const go = (k) => { S.relSel = Math.max(0, Math.min(R.length - 1, k)); renderPhase(); };
+    $("#rlPrev").onclick = () => go(S.relSel - 1);
+    $("#rlNext").onclick = () => go(S.relSel + 1);
+    body.querySelectorAll("tr[data-i]").forEach((tr) => tr.addEventListener("click", () => go(+tr.dataset.i)));
+    return;
+  }
+  // executable
+  if (!L.ok) { h += `<div class="empty"><strong>No a.out</strong>The linker writes the executable only when there are no errors.</div>`; body.innerHTML = h; bindStrip(body); return; }
+  const E = L.exe || {};
+  h += `<div class="box"><div class="bh">a.out: ${E.bytes} bytes on disk</div><div class="bb">${fileBar(E, E.bytes)}</div></div>`;
+  h += `<div class="box" style="margin-top:12px"><div class="bh">ELF header and program headers, byte by byte <span class="note" style="font-weight:400;margin-left:auto">the loader reads exactly these</span></div><div class="scroll" style="max-height:420px">${elfHeadTable(L.exeHead || "")}</div></div>`;
+  h += `<div class="grid2" style="margin-top:12px;align-items:start"><div class="box"><div class="bh">Program headers (segments)</div><div class="scroll"><table class="t"><thead><tr><th>Type</th><th>Offset</th><th>VirtAddr</th><th>FileSiz</th><th>MemSiz</th><th>Flags</th></tr></thead><tbody>${(E.segments || []).map((g) => `<tr><td class="m">${esc(g.type || "LOAD")}</td><td class="m">${hx(g.off ?? g.offset ?? 0)}</td><td class="m">${hx(g.vaddr ?? 0, 8)}</td><td class="m">${g.filesz}</td><td class="m">${g.memsz}</td><td class="m">${esc(g.flags || "")}</td></tr>`).join("")}</tbody></table></div></div>
+    <div class="box"><div class="bh">Section headers</div><div class="scroll"><table class="t"><thead><tr><th>Name</th><th>Type</th><th>Address</th><th>Offset</th><th>Size</th></tr></thead><tbody>${(E.sections || []).filter((x) => x.i).map((x) => `<tr><td><code>${esc(x.name)}</code></td><td class="m">${x.type}</td><td class="m">${hx(x.addr, 8)}</td><td class="m">${hx(x.off)}</td><td class="m">${x.size}</td></tr>`).join("")}</tbody></table></div></div></div>`;
+  h += `<p class="note">Unlike the object files, a.out has an entry point (<code>${esc(E.entry)}</code>, the address of <code>_start</code>), final addresses everywhere, no relocation table, and <b>program headers</b>: the list of segments the loader must copy into memory. Run it again later with <code>minic --exec a.out</code>.</p>`;
+  body.innerHTML = h;
+  bindStrip(body);
+}
+function bindStrip(body) {
+  const map = { read: "resolve", resolve: "resolve", merge: "merge", relocate: "reloc", write: "exe" };
+  body.querySelectorAll(".steps-strip .ss").forEach((el) => el.addEventListener("click", () => { if (map[el.dataset.step]) { S.linkView = map[el.dataset.step]; renderPhase(); } }));
+}
+function elfHeadTable(hex) {
+  const b = (o) => parseInt(hex.substr(2 * o, 2), 16);
+  const u16 = (o) => b(o) | (b(o + 1) << 8);
+  const u32 = (o) => (b(o) | (b(o + 1) << 8) | (b(o + 2) << 16) | (b(o + 3) << 24)) >>> 0;
+  const bytes = (o, n) => hex.substr(2 * o, 2 * n).replace(/(..)/g, "$1 ").trim();
+  const rows = [];
+  const F = (o, n, name, val, what, grp) => rows.push({ o, n, name, val, what, grp });
+  F(0, 4, "e_ident[0..3]", '"\\x7fELF"', "magic number: this is an ELF file", "ELF header");
+  F(4, 1, "EI_CLASS", b(4) === 1 ? "1 = ELF32" : b(4), "32-bit addresses", "ELF header");
+  F(5, 1, "EI_DATA", b(5) === 1 ? "1 = little endian" : b(5), "byte order of all numbers below", "ELF header");
+  F(6, 1, "EI_VERSION", b(6), "", "ELF header");
+  F(7, 9, "padding", "", "", "ELF header");
+  F(16, 2, "e_type", u16(16) === 2 ? "2 = EXEC" : u16(16), "an executable (object files have 1 = REL)", "ELF header");
+  F(18, 2, "e_machine", u16(18) === 243 ? "243 = RISC-V" : u16(18), "the target processor", "ELF header");
+  F(20, 4, "e_version", u32(20), "", "ELF header");
+  F(24, 4, "e_entry", hx(u32(24), 8), "entry point: the loader sets pc here (_start)", "ELF header");
+  F(28, 4, "e_phoff", u32(28), "where the program headers start", "ELF header");
+  F(32, 4, "e_shoff", u32(32), "where the section headers start", "ELF header");
+  F(36, 4, "e_flags", hx(u32(36)), "float ABI: single", "ELF header");
+  F(40, 2, "e_ehsize", u16(40), "size of this header", "ELF header");
+  F(42, 2, "e_phentsize", u16(42), "size of one program header", "ELF header");
+  F(44, 2, "e_phnum", u16(44), "number of segments", "ELF header");
+  F(46, 2, "e_shentsize", u16(46), "", "ELF header");
+  F(48, 2, "e_shnum", u16(48), "number of sections", "ELF header");
+  F(50, 2, "e_shstrndx", u16(50), "section with the section names", "ELF header");
+  const nph = Math.min(u16(44), Math.floor((hex.length / 2 - 52) / 32));
+  for (let k = 0; k < nph; k++) {
+    const o = 52 + 32 * k, g = `Program header ${k}`;
+    const fl = u32(o + 24);
+    F(o, 4, "p_type", u32(o) === 1 ? "1 = PT_LOAD" : u32(o), "a segment to load", g);
+    F(o + 4, 4, "p_offset", hx(u32(o + 4)), "where its bytes are in the file", g);
+    F(o + 8, 4, "p_vaddr", hx(u32(o + 8), 8), "where they go in memory", g);
+    F(o + 12, 4, "p_paddr", hx(u32(o + 12), 8), "", g);
+    F(o + 16, 4, "p_filesz", u32(o + 16), "bytes to copy", g);
+    F(o + 20, 4, "p_memsz", u32(o + 20), "bytes in memory (extra is zeroed)", g);
+    F(o + 24, 4, "p_flags", `${fl} = ${fl & 4 ? "R" : "-"}${fl & 2 ? "W" : "-"}${fl & 1 ? "X" : "-"}`, "permissions", g);
+    F(o + 28, 4, "p_align", hx(u32(o + 28)), "", g);
+  }
+  let h = `<table class="t"><thead><tr><th>Offset</th><th>Bytes</th><th>Field</th><th>Value</th><th>Meaning</th></tr></thead><tbody>`;
+  let grp = "";
+  for (const x of rows) {
+    if (x.grp !== grp) { grp = x.grp; h += `<tr class="labrow"><td colspan="5" style="color:${grp.startsWith("Program") ? "var(--p-load)" : "var(--muted)"};font:700 12px var(--mono);padding-top:8px">${grp}</td></tr>`; }
+    h += `<tr><td class="m note">${x.o}</td><td class="m">${bytes(x.o, x.n)}</td><td class="m">${x.name}</td><td class="m">${esc(String(x.val))}</td><td class="note">${esc(x.what)}</td></tr>`;
+  }
+  return h + `</tbody></table>`;
+}
+
+/* ---------- 11. loader ---------- */
+function viewLoad(p, body, r) {
+  const D = r.load || {};
+  head(p, seg("loadv", [["steps", "Loading, step by step"], ["mem", "Memory image"]], S.loadView));
+  bindSeg($("#phaseHead"), "loadv", (v) => { S.loadView = v; renderPhase(); });
+  const segs = D.segments || [];
+  const sg = (n) => segs.find((x) => x.name === n) || {};
+  let h = `<div class="stats">${stat((D.fileBytes || 0) + " B", "a.out read")}${stat(segs.length, "segments mapped")}${stat((sg("text").size || 0) + " B", "text (R-X)")}${stat((sg("data").size || 0) + " B", "data (RW-)")}${stat(Math.round((sg("stack").size || 0) / 1024) + " KB", "stack (RW-)")}${stat(hx(D.entry || 0, 8), "entry point")}${stat(fmtMs(r.timing.load), "load time")}</div>`;
+  if (!D.ok) h += `<div class="fatal" style="margin-bottom:12px">${esc(D.error || "The loader refused the file.")}</div>`;
+  if (S.loadView === "mem") {
+    const syms = (D.symbols || []).slice().sort((a, b) => a.a - b.a);
+    for (const dm of D.dump || []) {
+      const sgx = sg(dm.name);
+      h += `<div class="box" style="margin-bottom:12px"><div class="bh">${esc(dm.name)} segment at ${hx(dm.base, 8)} <span class="pill">${esc(sgx.perm || "")}</span><span class="note" style="font-weight:400;margin-left:auto">${dm.size} bytes, copied from a.out offset ${hx(sgx.fileOff ?? 0)}</span></div><div class="hexd" style="max-height:440px">`;
+      for (const row of dm.rows) {
+        for (const s of syms.filter((x) => x.a >= row.a && x.a < row.a + 16)) h += `<div class="hr"><span class="hsym">${esc(s.name)}: ${hx(s.a, 8)}</span></div>`;
+        h += `<div class="hr"><span class="ha">${h8(row.a)}</span><span class="hb">${row.h.replace(/(..)/g, "$1 ").replace(/^((?:.. ){8})/, "$1 ")}</span><span class="hc">${esc(row.c)}</span></div>`;
+      }
+      if (dm.more) h += `<div class="note">… ${dm.more} more bytes</div>`;
+      h += `</div></div>`;
+    }
+    h += `<p class="note">Instructions are stored little endian: the word <code>0x00c000ef</code> appears as the bytes <code>ef 00 c0 00</code>. The stack (${Math.round((sg("stack").size || 0) / 1024)} KB at ${hx(sg("stack").vaddr || 0, 8)}) starts out as zeros and is not shown.</p>`;
+    body.innerHTML = h;
+    return;
+  }
+  const steps = D.steps || [];
+  const n = steps.length;
+  S.loadStep = Math.max(0, Math.min(S.loadStep || 0, n - 1));
+  const i = S.loadStep, cur = steps[i] || {};
+  // which segment does step i copy?
+  let segK = -1, k = -1;
+  steps.forEach((s, j) => { if (s.step === "segment") { k++; if (j === i) segK = k; } });
+  const fileSegs = segs.filter((x) => x.fileOff >= 0 && x.name !== "stack");
+  h += `<div class="lr-ctl"><button class="btn" id="ldPrev">◀</button><button class="btn" id="ldNext">▶</button><span class="note">Step ${i + 1} of ${n}</span></div>`;
+  h += `<div class="act-banner" style="--h:var(--p-load)"><span class="a">${esc(cur.step || "")}</span><span class="d" style="font-size:13.5px;font-family:var(--sans)">${esc(cur.msg || "")}</span></div>`;
+  h += `<div class="grid2" style="grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);align-items:start"><div><div class="box"><div class="bh">What the loader does</div>${steps.map((s, j) => `<div class="lstep ${j < i ? "done" : j === i ? "on" : "todo"} ${s.ok === false ? "bad" : ""}" data-j="${j}"><span class="n">${j + 1}</span><span><b>${esc(s.step)}</b><br><span class="note">${esc(s.msg)}</span></span></div>`).join("")}</div>`;
+  const regsOn = cur.step === "registers" || i === n - 1;
+  h += `<div class="box" style="margin-top:12px"><div class="bh">Registers when the CPU starts</div><div class="bb"><div class="regfile">
+      <div class="rg ${regsOn ? "chg" : ""}"><span>pc</span><code>${hx(D.entry || 0, 8)}</code></div><div class="rg ${regsOn ? "chg" : ""}"><span>sp</span><code>${hx(D.sp || 0, 8)}</code></div>
+      <div class="rg z"><span>gp</span><code>0</code></div><div class="rg z"><span>ra</span><code>0</code></div><div class="rg z"><span>a0</span><code>0</code></div><div class="rg z"><span>others</span><code>0</code></div></div>
+      <p class="note" style="margin:8px 0 0">pc = the entry point from the ELF header. <code>gp</code> is set by the program itself: the first instructions of crt0.o load <code>__global_pointer$</code>, a symbol the linker defined.</p></div></div></div>`;
+  // memory picture: file on the left, address space on the right
+  const L = r.link || {}, E = L.exe || {};
+  const notLoaded = (E.sections || []).filter((x) => x.i && !x.addr).map((x) => x.name).join(", ");
+  const onFile = (key) => (cur.step === "header" && key === "hdr") || (segK >= 0 && key === "seg" + segK);
+  let fileCol = `<div class="mm-col"><h5>a.out on disk</h5>
+    <div class="mm-r ${onFile("hdr") ? "on" : ""}" style="--c:var(--p-load)" data-f="hdr"><b>ELF header + program headers</b><span>offset 0x0000, ${52 + 32 * (E.phnum || 0)} B</span></div>`;
+  fileSegs.forEach((g, j) => { fileCol += `<div class="mm-r ${onFile("seg" + j) ? "on" : ""}" style="--c:var(${g.name === "text" ? "--p-asm" : "--p-cfg"})" data-f="seg${j}"><b>${g.name === "text" ? ".text + .rodata" : ".data"}</b><span>offset ${hx(g.fileOff)}, ${g.filesz} B → ${g.name} segment</span></div>`; });
+  fileCol += `<div class="mm-r gap"><b>${esc(notLoaded || "section headers")}</b><span>not loaded: only for tools and debuggers</span></div></div>`;
+  const onMem = (name) => (segK >= 0 && fileSegs[segK]?.name === name) || (cur.step === "stack" && name === "stack");
+  const ptr = (name) => (regsOn && name === "text" ? `<span class="ptr">← pc = _start</span>` : regsOn && name === "stack" ? `<span class="ptr">← sp = ${hx(D.sp || 0, 8)}</span>` : "");
+  const stepOfMem = {};
+  { let kk = -1; steps.forEach((s, j) => { if (s.step === "segment") { kk++; if (fileSegs[kk]) stepOfMem[fileSegs[kk].name] = j; } if (s.step === "stack") stepOfMem.stack = j; }); }
+  const shown = (name) => stepOfMem[name] == null || i >= stepOfMem[name];
+  const memR = (name, label, sub, c) => `<div class="mm-r ${onMem(name) ? "on" : ""}" style="--c:var(${c});${shown(name) ? "" : "opacity:.35"}" data-m="${name}"><b>${label}</b><span>${sub}</span>${ptr(name)}</div>`;
+  let memCol = `<div class="mm-col"><h5>process memory (high addresses on top)</h5>`;
+  memCol += memR("stack", `stack ${esc(sg("stack").perm || "RW-")}`, `${hx((sg("stack").vaddr || 0) + (sg("stack").size || 0), 8)} downwards, ${Math.round((sg("stack").size || 0) / 1024)} KB`, "--p-run");
+  memCol += `<div class="mm-r gap"><b>unmapped</b><span>an access here is a segmentation fault</span></div>`;
+  memCol += memR("data", `data ${esc(sg("data").perm || "RW-")}`, `${hx(sg("data").vaddr || 0, 8)}, ${sg("data").size || 0} B: global variables`, "--p-cfg");
+  memCol += `<div class="mm-r gap"><b>unmapped</b><span></span></div>`;
+  memCol += memR("text", `text ${esc(sg("text").perm || "R-X")}`, `${hx(sg("text").vaddr || 0, 8)}, ${sg("text").size || 0} B: code + read-only data`, "--p-asm");
+  memCol += `<div class="mm-r gap"><b>0x00000000 …</b><span>never mapped, so a null pointer traps</span></div></div>`;
+  h += `<div class="box"><div class="bh">From the file into memory</div><div class="bb"><div class="mm-wrap" id="mmWrap">${fileCol}<div class="mm-arrows"><svg id="mmSvg"></svg></div>${memCol}</div>
+    <p class="note" style="margin:10px 0 0">Each segment keeps its permissions: writing into the text segment or executing the data segment stops the program. Nothing is relocated now: the linker already gave everything its final address.</p></div></div></div>`;
+  body.innerHTML = h;
+  const go = (j) => { S.loadStep = Math.max(0, Math.min(n - 1, j)); renderPhase(); };
+  $("#ldPrev").onclick = () => go(i - 1);
+  $("#ldNext").onclick = () => go(i + 1);
+  body.querySelectorAll(".lstep").forEach((el) => el.addEventListener("click", () => go(+el.dataset.j)));
+  // arrows from file regions to memory regions
+  requestAnimationFrame(() => {
+    const svg = $("#mmSvg"); if (!svg) return;
+    const box = svg.parentElement.getBoundingClientRect();
+    let paths = "";
+    fileSegs.forEach((g, j) => {
+      const f = body.querySelector(`[data-f="seg${j}"]`), m = body.querySelector(`[data-m="${g.name}"]`);
+      if (!f || !m) return;
+      const a = f.getBoundingClientRect(), b = m.getBoundingClientRect();
+      const y1 = a.top + a.height / 2 - box.top, y2 = b.top + b.height / 2 - box.top, w = box.width;
+      const on = segK === j;
+      const col = g.name === "text" ? "var(--p-asm)" : "var(--p-cfg)";
+      paths += `<path d="M0,${y1} C${w / 2},${y1} ${w / 2},${y2} ${w - 6},${y2}" style="fill:none;stroke:${col};stroke-width:${on ? 3 : 1.5};opacity:${on ? 1 : i > j ? 0.7 : 0.25}"/><polygon points="${w},${y2} ${w - 8},${y2 - 4} ${w - 8},${y2 + 4}" style="fill:${col};opacity:${on ? 1 : i > j ? 0.7 : 0.25}"/>`;
+    });
+    svg.innerHTML = paths;
+  });
+}
+
+/* ---------- 12. execution: the CPU ---------- */
 const XN = ["zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6"];
 const FNM = ["ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0", "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7", "fs2", "fs3", "fs4", "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11"];
 const hex32 = (v) => "0x" + ((v >>> 0).toString(16)).padStart(8, "0");
