@@ -34,7 +34,9 @@ try:
 
     def limits():
         resource.setrlimit(resource.RLIMIT_CPU, (8, 8))
-        resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
+        # Darwin rejects this address-space cap. Keep CPU and wall limits.
+        if sys.platform.startswith("linux"):
+            resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30))
 except ImportError:  # pragma: no cover
     limits = None
 
@@ -224,8 +226,8 @@ def ensure_binary():
     gpp = shutil.which("g++") or shutil.which("clang++")
     if not gpp:
         if os.name == "nt":
-            return ("compiler\\minic.exe is missing. Extract the whole zip again (minic.exe is included), "
-                    "or install MinGW g++ and run build.bat.")
+            return ("compiler\\minic.exe is missing. Install MinGW g++ "
+                    "and run build.bat.")
         return "The compiler is not built and g++ was not found. Install g++ and run:  cd compiler && make"
     print("Building the compiler with %s ..." % gpp)
     cmd = [gpp, "-std=gnu++17", "-O2", "-Isrc", "-Ibuild", "-o", BIN] + SOURCES + ["-pthread"]
@@ -234,13 +236,6 @@ def ensure_binary():
         return "Building the compiler failed:\n" + (p.stderr or p.stdout)[-1500:]
     print("Built", BIN)
     return None
-
-
-BLOCKED = ("Windows refused to start compiler\\minic.exe (Access is denied). This happens when Windows "
-           "blocks a program that came from a downloaded zip, or when an antivirus quarantines it. Fix: close this "
-           "window, run run.bat again (it unblocks the files), or right-click compiler\\minic.exe > Properties > "
-           "tick Unblock > OK. If it still fails, open Windows Security > Virus & threat protection > Protection "
-           "history and allow minic.exe, or add the project folder as an exclusion.")
 
 
 def run_minic(args, timeout=TIMEOUT):
@@ -261,7 +256,7 @@ def run_minic(args, timeout=TIMEOUT):
     except subprocess.TimeoutExpired:
         return {"fatal": "The compiler was stopped after %d seconds (time limit)." % timeout}
     except PermissionError:
-        return {"fatal": BLOCKED}
+        return {"fatal": "Permission denied starting %s. Check file permissions and rebuild locally." % BIN}
     except OSError as e:
         return {"fatal": "Could not start the compiler (%s). Check that compiler\\minic.exe exists and is not blocked by an antivirus." % e}
     except json.JSONDecodeError as e:
