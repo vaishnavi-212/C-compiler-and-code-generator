@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Compiler Studio</title>
+<title>Compiler Studio V7</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -20,14 +20,14 @@
     </svg>
     <div>
       <h1>Compiler Studio</h1>
-      <p class="sub">A mini-C compiler built with Lex and Yacc, one phase at a time</p>
+      <p class="sub">Version 7 · Trace C source through four engines to RISC-V execution</p>
     </div>
   </div>
   <div class="engines" aria-label="Engines">
-    <span class="eng" style="--h:var(--p-lex)">Compiler Design</span>
-    <span class="eng" style="--h:var(--p-opt)">DAA</span>
-    <span class="eng" style="--h:var(--p-run)">OSPP</span>
-    <span class="eng" style="--h:var(--p-sem)">Trace &amp; Diagnostics</span>
+    <span class="eng" style="--h:var(--p-sem)">1 Front End</span>
+    <span class="eng" style="--h:var(--p-opt)">2 Optimizer</span>
+    <span class="eng" style="--h:var(--p-gen)">3 Code Generation</span>
+    <span class="eng" style="--h:var(--p-link)">4 Linker and Loader</span>
   </div>
   <button class="icon-btn" id="themeBtn" title="Switch light / dark theme" aria-label="Switch theme">
     <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9 7 7 0 0 1-9-9z"/></svg>
@@ -45,6 +45,7 @@
       <label class="toggle" title="Recompile as you type"><input type="checkbox" id="liveChk" checked><span>Live</span></label>
       <button class="btn primary" id="compileBtn"><kbd>Ctrl</kbd><kbd>Enter</kbd> Compile</button>
     </div>
+    <div class="file-tabs" id="fileTabs" aria-label="Source files"></div>
     <div class="editor" id="editor">
       <div class="gutter" id="gutter"></div>
       <div class="code-wrap">
@@ -52,6 +53,10 @@
         <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="C source code"></textarea>
       </div>
     </div>
+    <details class="stdin" id="stdinBox">
+      <summary>Program input <span class="note">(what scanf and getchar read)</span><span class="si" id="stdinInfo">empty</span></summary>
+      <textarea id="stdin" spellcheck="false" placeholder="Type the input here, e.g.&#10;5&#10;3 9 -2 7 4" aria-label="Program input"></textarea>
+    </details>
     <div class="diag" id="diag"></div>
   </section>
 
