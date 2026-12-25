@@ -1,0 +1,5 @@
+3628800 6765 12
+move disk 3 A->B
+move disk 3 B->C
+moves=15
+59049 35 9
